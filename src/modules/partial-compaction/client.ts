@@ -1,4 +1,4 @@
-import { calculateCost, type ProviderHeaders, type Usage } from "@earendil-works/pi-ai";
+import { calculateCost, type OpenAICodexResponsesOptions, type ProviderHeaders, type Usage } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Item } from "./split.ts";
 
@@ -14,7 +14,7 @@ function endpoint(model: ExtensionContext["model"], baseUrl = model?.baseUrl) {
   }
   if (model?.provider === "openai-codex" && model.api === "openai-codex-responses" &&
     (base === codex || base === `${codex}/codex` || base === `${codex}/codex/responses`)) {
-    return `${codex}/codex/responses/compact`;
+    return `${codex}/codex/responses`;
   }
 }
 
@@ -22,17 +22,42 @@ export function supportsCompaction(model: ExtensionContext["model"]): boolean {
   return endpoint(model) !== undefined;
 }
 
-function compactBody(model: Model, payload: Item, input: Item[]) {
-  if (model.provider === "openai-codex") {
-    const { tools, parallel_tool_calls, reasoning, text, instructions } = payload;
-    return {
-      model: model.id, input, tools: tools ?? [], parallel_tool_calls: parallel_tool_calls ?? true, reasoning, text,
-      instructions: typeof instructions === "string" && instructions.trim() ? instructions : undefined,
-    };
-  }
-  // Pi already includes the developer message in input. Never link to the full previous response.
-  const { prompt_cache_key, prompt_cache_options, prompt_cache_retention } = payload;
-  return { model: model.id, input, prompt_cache_key, prompt_cache_options, prompt_cache_retention };
+// Only locally constructed diagnostics may be displayed; provider errors can contain prompt text.
+export class CompactionError extends Error {}
+
+async function compactCodex(ctx: ExtensionContext, model: Model, payload: Item, input: Item[], signal: AbortSignal) {
+  const { tools, parallel_tool_calls, reasoning, text, instructions } = payload;
+  const output: Item[] = [];
+  let completed = false;
+  let status: number | undefined;
+  // Codex V2 is a normal Responses stream with a trigger, not the public /responses/compact route.
+  const options: OpenAICodexResponsesOptions = {
+    signal, transport: "sse", disableContinuation: true, maxRetries: 0,
+    fetch(url, init) {
+      if (url !== endpoint(model)) throw new Error();
+      return fetch(url, { ...init, redirect: "error" });
+    },
+    onPayload: () => ({
+      model: model.id, input: [...input, { type: "compaction_trigger" }], store: false, stream: true,
+      include: ["reasoning.encrypted_content"], tools: tools ?? [], parallel_tool_calls: parallel_tool_calls ?? true,
+      reasoning, text, instructions: typeof instructions === "string" && instructions.trim() ? instructions : undefined,
+    }),
+    onResponse(response) { status = response.status; },
+    onProviderStreamEvent(event) {
+      if (!isObject(event)) return;
+      // The terminal event's output can be empty. Only finalized items are usable.
+      if (event.type === "response.output_item.done" && isObject(event.item) && event.item.type === "compaction") {
+        output.push(event.item);
+      }
+      if (event.type === "response.completed") completed = true;
+    },
+  };
+  const result = await ctx.modelRegistry.complete(model, { messages: [] }, options);
+  signal.throwIfAborted();
+  if (status !== undefined && status >= 300) throw new CompactionError(`HTTP ${status}`);
+  if (!completed || result.stopReason !== "stop") throw new CompactionError("Codex stream did not complete");
+  if (output.length !== 1 || !validOutput(output)) throw new CompactionError("Invalid Codex compaction item");
+  return { output, usage: result.usage };
 }
 
 async function resolveAuth(ctx: ExtensionContext, model: Model, signal: AbortSignal) {
@@ -50,23 +75,11 @@ async function resolveAuth(ctx: ExtensionContext, model: Model, signal: AbortSig
 function requestHeaders(model: Model, apiKey?: string, overrides?: ProviderHeaders) {
   const headers = new Headers({ "Content-Type": "application/json", Accept: "application/json" });
   if (apiKey) headers.set("Authorization", `Bearer ${apiKey}`);
-  if (model.provider === "openai-codex") {
-    // Pi's Codex OAuth resolver returns just the access token. Match its account routing claim.
-    const parts = apiKey?.split(".");
-    if (parts?.length !== 3 || !parts[1]) throw new Error();
-    const claims = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
-    const account = claims?.["https://api.openai.com/auth"]?.chatgpt_account_id;
-    if (typeof account !== "string" || !account.trim()) throw new Error();
-    headers.set("ChatGPT-Account-Id", account);
-    headers.set("originator", "pi");
-    headers.set("OpenAI-Beta", "responses=experimental");
-  } else {
-    for (const source of [model.headers, overrides]) {
-      for (const [key, value] of Object.entries(source ?? {})) {
-        if (!/^(authorization|openai-project|openai-organization)$/i.test(key)) continue;
-        if (value === null) headers.delete(key);
-        else headers.set(key, value);
-      }
+  for (const source of [model.headers, overrides]) {
+    for (const [key, value] of Object.entries(source ?? {})) {
+      if (!/^(authorization|openai-project|openai-organization)$/i.test(key)) continue;
+      if (value === null) headers.delete(key);
+      else headers.set(key, value);
     }
   }
   if (!/^Bearer \S+$/i.test(headers.get("Authorization") ?? "")) throw new Error();
@@ -123,16 +136,19 @@ export async function compactPrefix(
   if (!model || !url || payload.model !== model.id || !input.length) throw new Error("Invalid compaction request");
   try {
     signal.throwIfAborted();
+    if (model.provider === "openai-codex") return await compactCodex(ctx, model, payload, input, signal);
     const auth = await resolveAuth(ctx, model, signal);
     signal.throwIfAborted();
     if (!auth.ok || endpoint(model, auth.baseUrl) !== url) throw new Error();
     const headers = requestHeaders(model, auth.apiKey, auth.headers);
+    const { prompt_cache_key, prompt_cache_options, prompt_cache_retention } = payload;
+    const body = { model: model.id, input, prompt_cache_key, prompt_cache_options, prompt_cache_retention };
     const response = await fetch(url, {
-      method: "POST", headers, body: JSON.stringify(compactBody(model, payload, input)), redirect: "error", signal,
+      method: "POST", headers, body: JSON.stringify(body), redirect: "error", signal,
     });
     if (!response.ok || response.redirected) {
       await response.body?.cancel();
-      throw new Error();
+      throw new CompactionError(`HTTP ${response.status}`);
     }
     const result: unknown = await response.json();
     signal.throwIfAborted();
@@ -142,9 +158,9 @@ export async function compactPrefix(
     }
     const usage = normalizeUsage(model, result.usage);
     return usage ? { output: result.output, usage } : { output: result.output };
-  } catch {
-    // Auth, header validation and JSON errors can all contain secrets or conversation text.
+  } catch (error) {
     if (signal.aborted) throw new DOMException("Compaction aborted", "AbortError");
+    if (error instanceof CompactionError) throw error;
     throw new Error("Compaction request failed");
   }
 }

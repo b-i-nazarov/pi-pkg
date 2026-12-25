@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { checkpointType, projectHistory } from "../src/modules/partial-compaction/history.ts";
 import { activatePartialCompaction } from "../src/modules/partial-compaction/index.ts";
 import { readSettings, type Settings } from "../src/modules/partial-compaction/settings.ts";
 import type { Item } from "../src/modules/partial-compaction/split.ts";
@@ -187,6 +188,27 @@ test("updates are removed only from compact input; restore declarations and late
   assert.deepEqual(await h.request(raw), expected);
 });
 
+test("Codex replays instructions, tool declarations and patches exactly once across compaction and resume", (t) => {
+  const session = SessionManager.inMemory();
+  const key = "openai-codex/gpt-test";
+  const controls = [
+    { role: "developer", type: "additional_tools", tools: [{ name: "read", type: "function" }] },
+    { role: "developer", content: "Only read local files." },
+    { role: "developer", content: "Use relative paths." },
+  ];
+  const tail = [{ role: "developer", content: "Latest update" }, next];
+  const raw = [...controls.slice(0, 2), ...old, controls[2]!, user("read it"), ...pair("a"), ...tail];
+  const settings = { ...readSettings(pathFor(t)), keepRecentTokens: 1, hysteresisTokens: 0 };
+  const plan = projectHistory(raw, key, session).plan(200_000, settings)!;
+  const checkpoint = [{ type: "compaction", encrypted_content: "opaque" }];
+  const expected = [...checkpoint, ...controls, ...pair("a"), ...tail];
+  assert.deepEqual(plan.replay(checkpoint), expected);
+  session.appendCustomEntry(checkpointType, plan.checkpoint(checkpoint));
+  const resumed = projectHistory([...raw, answer("ok"), user("again")], key, session);
+  assert.deepEqual(resumed.input, [...expected, answer("ok"), user("again")]);
+  assert.deepEqual(resumed.plan(200_000, settings)?.prefix, [...checkpoint, ...controls, ...tail, answer("ok")]);
+});
+
 test("checkpoints are branch-, model- and prefix-specific and superseded by a normal Pi compaction", async (t) => {
   const h = host(t);
   const base = h.sessionManager.appendCustomEntry("other");
@@ -212,9 +234,9 @@ test("failed compaction keeps the last valid projection, clears UI and does not 
   await h.request(raw, "interactive");
   h.respond(90_000, 110_000);
   const later = [next, answer("more"), user("last")];
-  h.fetch.mock.mockImplementationOnce(async () => Response.json({ output: [] }));
+  h.fetch.mock.mockImplementationOnce(async () => new Response("private response text", { status: 404 }));
   assert.deepEqual(await h.request([...old, ...later], "interactive"), [...output(1), ...later]);
-  assert.equal(h.warnings.length, 1);
+  assert.deepEqual(h.warnings, ["Partial compaction failed (HTTP 404). Keeping the previous context."]);
   assert.equal(h.statuses.at(-1), undefined);
   assert.deepEqual(await h.request([...old, ...later], "interactive"), [...output(2), later.at(-1)]);
 });

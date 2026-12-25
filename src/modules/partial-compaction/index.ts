@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, type InputEvent } from "@earendil-works/pi-coding-agent";
 import type { PkgModule } from "../../modules.ts";
-import { compactPrefix, isObject, supportsCompaction } from "./client.ts";
+import { CompactionError, compactPrefix, isObject, supportsCompaction } from "./client.ts";
 import { checkpointType, projectHistory } from "./history.ts";
 import { readSettings, type Settings } from "./settings.ts";
 import type { Item } from "./split.ts";
@@ -32,9 +32,10 @@ export function activatePartialCompaction(pi: ExtensionAPI, settings: Settings) 
       pi.appendEntry(checkpointType, plan.checkpoint(output));
       if (usage) pi.appendUsage({ kind: "partial-compaction", provider: model.provider, model: model.id, usage });
       return plan.replay(output);
-    } catch {
+    } catch (error) {
       if (ctx.hasUI && !lifetime.signal.aborted && !turn?.aborted) {
-        ctx.ui.notify("Partial compaction failed. Keeping the previous context.", "warning");
+        const reason = signal.aborted ? "timed out" : error instanceof CompactionError ? error.message : undefined;
+        ctx.ui.notify(`Partial compaction failed${reason ? ` (${reason})` : ""}. Keeping the previous context.`, "warning");
       }
     } finally {
       if (ctx.hasUI) ctx.ui.setStatus(checkpointType, undefined);

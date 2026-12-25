@@ -29,12 +29,15 @@ function matches(data: unknown, model: string, input: Item[]): data is Checkpoin
 
 // Standalone compaction rejects configuration_update and doesn't restore
 // additional_tools. Rebuild the state at the cut, never from the untouched tail.
-function restorePrefix(output: Item[], raw: Item[], count: number) {
+function restorePrefix(output: Item[], raw: Item[], count: number, codex: boolean) {
   const restored = [...output];
   const config: Item = { type: "configuration_update" };
   for (let i = 0; i < count; i++) {
     const item = raw[i]!;
-    if (item.type === "additional_tools" && !output.some((o) => o.type === item.type && isDeepStrictEqual(o.tools, item.tools))) {
+    if (item.type === "additional_tools") {
+      if (!output.some((o) => o.type === item.type && isDeepStrictEqual(o.tools, item.tools))) restored.push(item);
+    } else if (codex && (item.role === "developer" || item.role === "system")) {
+      // Codex streams only the checkpoint, not Pi's instructions or later prompt patches.
       restored.push(item);
     }
     if (item.type !== "configuration_update") continue;
@@ -69,7 +72,8 @@ export function projectHistory(raw: Item[], model: string, session: ExtensionCon
   const marker = branch.findLastIndex((e) => e.type === "compaction" || (e.type === "custom" && e.customType === checkpointType));
   const entry = branch[marker];
   const previous = entry?.type === "custom" && matches(entry.data, model, raw) ? entry.data : undefined;
-  const restored = previous ? restorePrefix(previous.output, raw, previous.count) : [];
+  const codex = model.startsWith("openai-codex/");
+  const restored = previous ? restorePrefix(previous.output, raw, previous.count, codex) : [];
   const recent = previous ? [...previous.pinned.map((i) => raw[i]!), ...raw.slice(previous.count)] : raw;
   return {
     input: previous ? [...restored, ...recent] : raw,
@@ -88,7 +92,7 @@ export function projectHistory(raw: Item[], model: string, session: ExtensionCon
       return {
         prefix: [...restored, ...split.prefix].filter((item) => item.type !== "configuration_update"),
         checkpoint: (output: Item[]): Checkpoint => ({ model, count, digest, output, pinned }),
-        replay: (output: Item[]) => [...restorePrefix(output, raw, count), ...split.pinned, ...tail],
+        replay: (output: Item[]) => [...restorePrefix(output, raw, count, codex), ...split.pinned, ...tail],
       };
     },
   };
