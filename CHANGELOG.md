@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Add opt-in `partial-compaction` for OpenAI and Codex. Set the trigger, token threshold, growth between compactions, recent window and last-call retention.
+
 ## [0.2.0]
 
 - Add opt-in `agent-memory`: guarded, versioned Markdown stores, hybrid recall, tag warnings, journal views, shared plans and `/recall-status`. See [setup and privacy](docs/agent-memory.md).

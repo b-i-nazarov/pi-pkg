@@ -3,12 +3,14 @@
 One [Pi](https://pi.dev) extension, independently switchable modules. Open `/pkg` to see what each module does and change it without restarting Pi.
 
 ```text
-pi-pkg  1/2 enabled
+pi-pkg  1/3 enabled
 
 › [on]  openai-web-search
         Let GPT search the live web through OpenAI or Codex when needed.
   [off] agent-memory
         Share local Git memory, recall, warnings and plans across Pi sessions.
+  [off] partial-compaction
+        Compact older OpenAI or Codex history, keeping recent turns and the latest tool results.
 
 ↑↓ move · Space toggle & save · Enter/Esc close
 ```
@@ -49,6 +51,28 @@ Try: **“Search the web for the latest stable Node.js release. Cite the officia
 Share versioned Markdown notes, facts, a journal and project plans across local Pi sessions. Turn it on with `/pkg`, then check `/recall-status`. The module creates four dedicated Git repositories under `~/agent-memory`, guards writes and requires `recall` or an explicit skip before other Pi tools on each user request. It never pushes the stores.
 
 **Before enabling:** recall sends candidate summaries and part of the current prompt to the session model in an additional call. QMD provides optional on-device vector search; keyword search works without it. Read the [setup, tool examples and privacy notes](docs/agent-memory.md) before using it with sensitive data.
+
+### `partial-compaction` · off by default
+
+Enable with **`/pkg` → `partial-compaction` → Space**. This makes a separate [native compact request](https://developers.openai.com/api/docs/guides/compaction/) using the active Pi login on the official OpenAI or Codex Responses endpoint. The selected boundary waits for that request; usage limits, costs and a prompt cache miss may apply. Custom endpoints and other providers are skipped.
+
+Optional settings: `~/.pi/agent/pi-pkg/partial-compaction.json` (relative to your Pi agent directory). Create the directory if needed. Omit any field to use its default and run `/reload` after editing.
+
+```json
+{
+  "thresholdTokens": 200000,
+  "trigger": "prompt",
+  "hysteresisTokens": 100000,
+  "keepRecentTokens": 50000,
+  "keepLastToolCall": true
+}
+```
+
+- `prompt` checks before a request that consumes human input (interactive or RPC), not ordinary tool continuations. `turn_end` checks after each completed Pi turn, including tool turns. It compacts the older part of that turn's request; the new answer and tool results stay intact too.
+- Pi's context usage must reach `thresholdTokens`. After a successful compaction, **also** require `hysteresisTokens` of new messages on that branch. Growth uses reported assistant output tokens and Pi's estimates for other content, including tool results. For example, if 125k remain, the next check can compact at roughly 225k. Set hysteresis to `0` to use the threshold alone. Token settings are integers; threshold and retention must be positive.
+- Recent tokens are estimated from content, not encrypted data or image file size. Retention rounds up to whole response groups. By default, even older calls are kept with their results, reasoning and parallel siblings if they are the latest for a tool name, namespace and call type. These groups follow the compacted output in their original order, before the untouched tail. If no safe, useful prefix remains, no request is sent.
+- Pi's raw history stays intact. A custom session entry stores the compacted window (which can include retained messages alongside encrypted state) and references to protected calls. Replay requires the same model and matching history on the active branch. A failed compact request keeps the previous context. Disabling the module stops replay and exposes the original Pi context again.
+- This does **not** replace Pi's `/compact`, automatic compaction or overflow recovery. Pi may compact first near the model's limit. For prompt-only checks, leave headroom for long runs between prompts.
 
 ## Preferences
 
