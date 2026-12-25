@@ -3,7 +3,7 @@ import { test, type TestContext } from "node:test";
 import { zstdDecompressSync } from "node:zlib";
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { type ExtensionContext, ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { compactPrefix, supportsCompaction } from "../src/modules/partial-compaction/client.ts";
+import { type CompactionProgress, compactPrefix, supportsCompaction } from "../src/modules/partial-compaction/client.ts";
 
 type Model = NonNullable<ExtensionContext["model"]>;
 const openai = {
@@ -144,6 +144,24 @@ test("Codex uses Pi's Responses stream with a final trigger; completed.output ca
   assert.deepEqual(result.output, [compact]);
   assert.equal(result.usage?.totalTokens, 100);
   assert.equal(result.usage?.cacheRead, 60);
+});
+
+test("a stalled Codex stream reports its last safe phase and is cancelled even after HTTP 200", async (t) => {
+  const ctx = await codexContext(t);
+  const progress: CompactionProgress = { phase: "preparing" };
+  const controller = new AbortController();
+  let cancelled = false;
+  mockFetch(t, () => new Response(new ReadableStream({
+    start(stream) {
+      const data = { type: "response.compaction.compacting", details: "private" };
+      stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(data)}\n\n`));
+      setImmediate(() => controller.abort());
+    },
+    cancel() { cancelled = true; },
+  }), { headers: { "content-type": "text/event-stream" } }));
+  await assert.rejects(compactPrefix(ctx, payload, input, controller.signal, progress), { name: "AbortError" });
+  assert.deepEqual(progress, { phase: "compacting", httpStatus: 200 });
+  assert.equal(cancelled, true);
 });
 
 test("Codex rejects missing, malformed, duplicate, interrupted and failed checkpoints without disclosing the response", async (t) => {
