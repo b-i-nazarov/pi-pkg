@@ -84,7 +84,7 @@ export function findPlan(cards: Map<string, Card>, id: string, stores: Stores) {
   return matches[0]!;
 }
 
-function parseSteps(text: string) {
+export function parseSteps(text: string) {
   const lines = text.split(/\r?\n/);
   const steps: { state: string; label: string; index: number; owner?: string }[] = [];
   let inside = false;
