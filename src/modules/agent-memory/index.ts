@@ -3,6 +3,7 @@ import { Type } from "typebox";
 import type { PkgModule } from "../../modules.ts";
 import { Catalog, describe, renderCard, starter, vocabulary, vocabularyKey } from "./documents.ts";
 import { installGuards, Versions } from "./guards.ts";
+import { PlanUI } from "./plan-ui.ts";
 import { createPlan, findPlan, journal, snapshot, updateStep, view } from "./projects.ts";
 import { Qmd } from "./qmd.ts";
 import { checkRecall, recall, until } from "./recall.ts";
@@ -28,6 +29,7 @@ class Memory {
   latest = "";
   due = false;
   plan?: string;
+  planUI?: PlanUI;
   previous?: string;
   lastError = "";
   session: string;
@@ -58,6 +60,7 @@ class Memory {
     this.qmd.start();
     const sweep = this.stores.sweep(this.session, this.signal).catch(this.report);
     await until(sweep, AbortSignal.timeout(2000)).catch(this.report);
+    if (!this.signal.aborted) this.planUI?.bind();
   }
   vocabulary() { return vocabulary(this.stores.read(vocabularyKey) ?? ""); }
   restore(ctx: ExtensionContext) {
@@ -78,6 +81,7 @@ class Memory {
   focus(key: string) {
     this.plan = key;
     this.pi.appendEntry(focusKey, key);
+    this.planUI?.bind();
     return text(`Focused ${key}`);
   }
   async changedPlan() {
@@ -98,6 +102,7 @@ class Memory {
   }
   close() {
     this.controller.abort();
+    this.planUI?.close();
     this.qmd.close();
     for (const task of this.warnings.values()) task.cancel();
     this.warnings.clear();
@@ -180,7 +185,10 @@ function attach(pi: ExtensionAPI, memory: Memory) {
       if (event.source === "extension") extensionInputs.add(event.text);
       else extensionInputs.delete(event.text);
     }),
-    pi.on("session_tree", (_e, ctx) => memory.restore(ctx)),
+    pi.on("session_tree", (_e, ctx) => {
+      memory.restore(ctx);
+      memory.planUI?.bind();
+    }),
     pi.on("session_compact", () => { memory.previous = undefined; }),
     pi.on("before_agent_start", async event => {
       extensionTurn = event.messageType === "user" && extensionInputs.delete(event.prompt);
@@ -253,11 +261,19 @@ function attach(pi: ExtensionAPI, memory: Memory) {
   ];
 }
 
-// Commands cannot be unregistered. Install the status command once per host;
-// while disabled it has no reference to stores or session data.
+// Pi cannot unregister commands. Register once and resolve the live session on use.
 export function agentMemory(pi: ExtensionAPI): PkgModule {
   let current: Memory | undefined;
   let failure = "";
+  pi.registerCommand("plan", {
+    description: "Open the focused Markdown plan or choose another with /plan list",
+    async handler(args, ctx) {
+      if (ctx.mode !== "tui") return ctx.ui.notify("/plan requires Pi's interactive terminal.", "warning");
+      if (!current?.planUI) return ctx.ui.notify(failure || "Enable agent-memory in /pkg to open plans.", "warning");
+      if (args.trim() && args.trim() !== "list") return ctx.ui.notify("Use /plan or /plan list.", "warning");
+      await current.planUI.open(args.trim() === "list");
+    },
+  });
   pi.registerCommand("recall-status", {
     description: "Show agent-memory stores, plan, search settings and failures",
     async handler(_args, ctx) {
@@ -290,6 +306,7 @@ export function agentMemory(pi: ExtensionAPI): PkgModule {
           current = undefined;
           return;
         }
+        if (ctx.mode === "tui") memory.planUI = new PlanUI(memory, ctx);
         restore = installGuards(api, memory, ctx.cwd);
         removers.push(...attach(api, memory));
         return memory.ready.catch(error => {

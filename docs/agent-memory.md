@@ -11,7 +11,18 @@
 
 Ask Pi: **“Remember that I prefer short test reports. Save this as a sourced fact tagged preferences.”** In a fresh session try **“What are my test-report preferences?”**
 
-Turning the switch off removes the recall requirement, stops pending checks and indexing, hides the six tools and restores Pi's stock write and edit behavior. The status command remains available. Disabling doesn't delete stores, Git history, indexes or messages already recorded in a session.
+Turning the switch off removes the recall requirement, stops pending checks and indexing, hides the six tools and restores Pi's stock write and edit behavior. `/recall-status` and `/plan` remain registered but do not access the stores when disabled. Disabling doesn't delete stores, Git history, indexes or messages already recorded in a session.
+
+## Open and edit a plan
+
+Run `/plan` or click the focused plan's title and progress below the prompt. The native overlay opens on top of the conversation, preserving any text you've typed. With no focus, it opens a searchable plan list. Use `/plan list` or **Plans** (`L`) to switch. Filter by title, project or path; click a result or press Enter to focus it for this session.
+
+- **Read:** Scroll the rendered Markdown with the wheel, arrows, Page Up/Down or Home/End. The indicator and preview update when another session changes the file. `R` refreshes manually.
+- **Edit:** Click **Edit** or press `E` to edit the Markdown source, including frontmatter. Click to place the cursor; use the wheel over the editor or the live preview to scroll them independently. Enter inserts a newline. The preview appears below the editor when space permits.
+- **Save:** Click **Save** or press `Ctrl+S`. The module validates the plan and checks the loaded version under the projects lock. Changes get a local `plan_edit` commit. If the file or session focus changed, the popup keeps your draft rather than overwriting another version. Copy any edits you want to keep before discarding and reapplying them.
+- **Cancel:** `Esc` backs out one level. Unsaved changes require confirmation. Save before reloading Pi or switching sessions; drafts live only in the popup.
+
+Pi routes clicks and wheel events to components in fullscreen mode (`pi --tui-mode fullscreen`). In regular mode use `/plan` and keyboard controls; the terminal owns mouse scrolling. Opening, editing and saving do not prompt a model. The next normal agent turn sees the usual updated snapshot.
 
 ## Where data goes
 
