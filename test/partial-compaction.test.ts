@@ -33,7 +33,7 @@ function host(t: TestContext, options: Partial<Settings> = { keepRecentTokens: 1
   const warnings: string[] = [];
   const statuses: (string | undefined)[] = [];
   const ctx = {
-    model: { ...model }, sessionManager, tokens: 200_000 as number | null, hasUI: true,
+    model: { ...model }, sessionManager, tokens: 200_000 as number | null, hasUI: true, signal: new AbortController().signal,
     getContextUsage: () => ({ tokens: ctx.tokens }),
     modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "mock" }) },
     ui: { notify: (s: string) => warnings.push(s), setStatus: (_: string, s?: string) => statuses.push(s) },
@@ -46,6 +46,7 @@ function host(t: TestContext, options: Partial<Settings> = { keepRecentTokens: 1
       return () => handlers.delete(name);
     },
     appendEntry: (type: string, data: unknown) => sessionManager.appendCustomEntry(type, JSON.parse(JSON.stringify(data))),
+    appendUsage: () => {},
   } as unknown as ExtensionAPI;
   const fetch = t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
     requests.push(JSON.parse(String(init.body)).input);
@@ -73,7 +74,11 @@ function host(t: TestContext, options: Partial<Settings> = { keepRecentTokens: 1
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
     });
   }
-  return { ctx, requests, fetch, sessionManager, warnings, statuses, start, stop, respond, emit, send, request };
+  function records(type: string) {
+    return sessionManager.getBranch().flatMap((entry) =>
+      entry.type === "custom" && entry.customType === type ? [entry.data as Item] : []);
+  }
+  return { pi, ctx, requests, fetch, sessionManager, warnings, statuses, start, stop, respond, emit, send, request, records };
 }
 
 test("settings accept partial overrides, zero hysteresis and false; reject typos and invalid values", (t) => {
@@ -81,8 +86,14 @@ test("settings accept partial overrides, zero hysteresis and false; reject typos
   writeFileSync(path, '{"trigger":"turn_end","hysteresisTokens":0,"keepLastToolCall":false}');
   assert.deepEqual(readSettings(path), {
     trigger: "turn_end", thresholdTokens: 200000, hysteresisTokens: 0, keepRecentTokens: 50000, keepLastToolCall: false,
+    timeoutMs: 300_000,
   });
+  for (const timeoutMs of [1, 600_000, 2_147_483_647]) {
+    writeFileSync(path, JSON.stringify({ timeoutMs }));
+    assert.equal(readSettings(path).timeoutMs, timeoutMs);
+  }
   for (const value of ["oops", "[]", "null", '{"trigger":"turn"}', '{"thresholdTokens":0}', '{"keepRecentTokens":-1}',
+    '{"timeoutMs":0}', '{"timeoutMs":1.5}', '{"timeoutMs":2147483648}', '{"timeoutMs":"300000"}',
     '{"hysteresisTokens":2.5}', '{"keepLastToolCall":"false"}', '{"threshold":12}']) {
     writeFileSync(path, value);
     assert.throws(() => readSettings(path), /partial-compaction.json/);
@@ -228,6 +239,104 @@ test("checkpoints are branch-, model- and prefix-specific and superseded by a no
   assert.equal(await h.request(raw), raw);
 });
 
+const failureType = "pi-pkg:partial-compaction-failure";
+
+function clock(t: TestContext) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
+  t.mock.method(performance, "now", () => Date.now());
+  return t.mock.timers;
+}
+
+test("a slow request survives two minutes, updates the footer and records duration on the checkpoint", async (t) => {
+  const h = host(t);
+  const timers = clock(t);
+  h.fetch.mock.mockImplementationOnce(async () => {
+    timers.tick(125_456);
+    return Response.json({ output: output(1) });
+  });
+  const raw = [...old, next];
+  assert.deepEqual(await h.request(raw, "interactive"), [...output(1), next]);
+  assert.match(h.statuses[0]!, /0:00 \/ 5:00/);
+  assert.match(h.statuses.at(-2)!, /2:05 \/ 5:00/);
+  const checkpoint = h.records(checkpointType)[0]!;
+  assert.equal(checkpoint.durationMs, 125_456);
+  assert.equal(checkpoint.timeoutMs, 300_000);
+  assert.equal(checkpoint.contextTokens, 200_000);
+  const count = h.statuses.length;
+  timers.tick(300_000);
+  assert.equal(h.statuses.length, count);
+  assert.equal(h.statuses.at(-1), undefined);
+  assert.equal(h.fetch.mock.calls[0]!.arguments[1]?.signal?.aborted, false);
+  assert.deepEqual(h.records(failureType), []);
+});
+
+test("a stalled request is cut off at five minutes, never installs late output, and can retry", async (t) => {
+  const h = host(t);
+  const timers = clock(t);
+  let finish!: (response: Response) => void;
+  h.fetch.mock.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+  const raw = [...old, next];
+  const pending = h.request(raw, "interactive");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const signal = h.fetch.mock.calls[0]!.arguments[1]?.signal;
+  assert.ok(signal);
+  timers.tick(299_999);
+  assert.equal(signal.aborted, false);
+  timers.tick(1);
+  assert.equal(signal.aborted, true);
+  assert.equal(await pending, raw);
+  assert.match(h.warnings[0]!, /timed out.*5:00/);
+  assert.equal(h.statuses.at(-1), undefined);
+  assert.deepEqual(h.records(failureType), [{
+    model: "openai/gpt-test", trigger: "prompt", contextTokens: 200_000, prefixItems: 2,
+    timeoutMs: 300_000, durationMs: 300_000, reason: "timeout", phase: "request",
+  }]);
+  finish(Response.json({ output: output(99) }));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(h.records(checkpointType), []);
+  assert.deepEqual(await h.request(raw, "interactive"), [...output(1), next]);
+});
+
+test("turn_end honors the override during auth without a UI or leaking a late request", async (t) => {
+  const h = host(t, { trigger: "turn_end", keepRecentTokens: 1, timeoutMs: 2500 });
+  h.ctx.hasUI = false;
+  const timers = clock(t);
+  let release!: () => void;
+  const auth = new Promise<void>((resolve) => { release = resolve; });
+  h.ctx.modelRegistry.getApiKeyAndHeaders = async () => { await auth; return { ok: true, apiKey: "private" }; };
+  await h.request([...old, next], "interactive");
+  const pending = h.emit("turn_end", { outcome: "completed", entries: [] });
+  timers.tick(2500);
+  await pending;
+  release();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(h.fetch.mock.callCount(), 0);
+  assert.deepEqual(h.records(failureType), [{
+    model: "openai/gpt-test", trigger: "turn_end", contextTokens: 200_000, prefixItems: 2,
+    timeoutMs: 2500, durationMs: 2500, reason: "timeout", phase: "preparing",
+  }]);
+  assert.deepEqual(h.warnings, []);
+  assert.deepEqual(h.statuses, []);
+});
+
+test("cancelling the turn clears the timer without writing a failure", async (t) => {
+  const h = host(t);
+  const timers = clock(t);
+  const turn = new AbortController();
+  h.ctx.signal = turn.signal;
+  h.fetch.mock.mockImplementationOnce(async () => {
+    turn.abort(new Error("private"));
+    return Response.json({ output: output(1) });
+  });
+  const raw = [...old, next];
+  assert.equal(await h.request(raw, "rpc"), raw);
+  timers.tick(301_000);
+  assert.equal(h.sessionManager.getLeafId(), null);
+  assert.deepEqual(h.warnings, []);
+  assert.equal(h.statuses.length, 2);
+  assert.equal(h.statuses.at(-1), undefined);
+});
+
 test("failed compaction keeps the last valid projection, clears UI and does not consume hysteresis", async (t) => {
   const h = host(t);
   const raw = [...old, next];
@@ -237,8 +346,43 @@ test("failed compaction keeps the last valid projection, clears UI and does not 
   h.fetch.mock.mockImplementationOnce(async () => new Response("private response text", { status: 404 }));
   assert.deepEqual(await h.request([...old, ...later], "interactive"), [...output(1), ...later]);
   assert.deepEqual(h.warnings, ["Partial compaction failed (HTTP 404). Keeping the previous context."]);
+  const [failure] = h.records(failureType);
+  assert.equal(failure?.reason, "HTTP 404");
+  assert.equal(failure?.phase, "response");
+  assert.equal(failure?.httpStatus, 404);
+  assert.doesNotMatch(JSON.stringify(failure), /private|initial|opaque/);
   assert.equal(h.statuses.at(-1), undefined);
+  assert.deepEqual(await h.request([...old, ...later]), [...output(1), ...later]);
   assert.deepEqual(await h.request([...old, ...later], "interactive"), [...output(2), later.at(-1)]);
+});
+
+test("a diagnostic write failure still replays the last checkpoint without leaking errors", async (t) => {
+  const h = host(t, { keepRecentTokens: 1, hysteresisTokens: 0 });
+  const first = [...old, next];
+  await h.request(first, "interactive");
+  t.mock.method(h.pi, "appendEntry", () => { throw new Error("private storage error"); });
+  const more = [answer("ok"), user("again")];
+  assert.deepEqual(await h.request([...first, ...more], "interactive"), [...output(1), next, ...more]);
+  assert.equal(h.records(checkpointType).length, 1);
+  assert.deepEqual(h.warnings, [
+    "Partial compaction failed (could not save checkpoint). Keeping the previous context.",
+    "Could not save partial compaction diagnostics.",
+  ]);
+  assert.equal(h.statuses.at(-1), undefined);
+});
+
+test("a usage write failure does not turn an installed checkpoint into a failed attempt", async (t) => {
+  const h = host(t);
+  h.fetch.mock.mockImplementationOnce(async () => Response.json({
+    output: output(1), usage: { input_tokens: 100, output_tokens: 5 },
+  }));
+  Object.assign(h.ctx.model, { cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
+  t.mock.method(h.pi, "appendUsage", () => { throw new Error("private storage error"); });
+  const raw = [...old, next];
+  assert.deepEqual(await h.request(raw, "interactive"), [...output(1), next]);
+  assert.deepEqual(await h.request(raw), [...output(1), next]);
+  assert.deepEqual(h.records(failureType), []);
+  assert.deepEqual(h.warnings, ["Compacted context, but could not record usage."]);
 });
 
 test("disable aborts pending work, removes listeners and prevents a late checkpoint", async (t) => {

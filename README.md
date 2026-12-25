@@ -64,14 +64,17 @@ Optional settings: `~/.pi/agent/pi-pkg/partial-compaction.json` (relative to you
   "trigger": "prompt",
   "hysteresisTokens": 100000,
   "keepRecentTokens": 50000,
-  "keepLastToolCall": true
+  "keepLastToolCall": true,
+  "timeoutMs": 300000
 }
 ```
 
 - `prompt` checks before a request that consumes human input (interactive or RPC), not ordinary tool continuations. `turn_end` checks after each completed Pi turn, including tool turns. It compacts the older part of that turn's request; the new answer and tool results stay intact too.
 - Pi's context usage must reach `thresholdTokens`. After a successful compaction, **also** require `hysteresisTokens` of new messages on that branch. Growth uses reported assistant output tokens and Pi's estimates for other content, including tool results. For example, if 125k remain, the next check can compact at roughly 225k. Set hysteresis to `0` to use the threshold alone. Token settings are integers; threshold and retention must be positive.
+- `timeoutMs` limits the entire compact request, including authentication and streaming. The default is 5 minutes; use an integer from `1` to `2147483647` milliseconds. The footer shows elapsed time and the limit, for example `Compacting older context… 2:05 / 5:00`. A timeout keeps the previous context and allows another attempt at the next eligible trigger.
 - Recent tokens are estimated from content, not encrypted data or image file size. Retention rounds up to whole response groups. By default, even older calls are kept with their results, reasoning and parallel siblings if they are the latest for a tool name, namespace and call type. These groups follow the compacted output in their original order, before the untouched tail. If no safe, useful prefix remains, no request is sent.
 - Pi's raw history stays intact. A custom session entry stores the compacted window (which can include retained messages alongside encrypted state) and references to protected calls. Replay requires the same model and matching history on the active branch. A failed compact request keeps the previous context. Disabling the module stops replay and exposes the original Pi context again.
+- In the session JSONL, successful `pi-pkg:partial-compaction` entries include `durationMs`, `timeoutMs`, the trigger, context token count and number of prefix items. `pi-pkg:partial-compaction-failure` records the same measurements, model, safe reason, last phase and HTTP status if available. Failure records contain no prompt or response text and never replace a checkpoint. Cancelling a turn or disabling the module is not a failure.
 - This does **not** replace Pi's `/compact`, automatic compaction or overflow recovery. Pi may compact first near the model's limit. For prompt-only checks, leave headroom for long runs between prompts.
 
 ## Preferences

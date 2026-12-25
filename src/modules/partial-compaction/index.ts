@@ -1,13 +1,18 @@
 import { join } from "node:path";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, type InputEvent } from "@earendil-works/pi-coding-agent";
 import type { PkgModule } from "../../modules.ts";
-import { CompactionError, compactPrefix, isObject, supportsCompaction } from "./client.ts";
+import { CompactionError, type CompactionProgress, compactPrefix, isObject, supportsCompaction } from "./client.ts";
 import { checkpointType, projectHistory } from "./history.ts";
 import { readSettings, type Settings } from "./settings.ts";
 import type { Item } from "./split.ts";
 
 function modelKey({ model }: ExtensionContext) {
   return model && supportsCompaction(model) ? `${model.provider}/${model.id}` : undefined;
+}
+
+function clock(ms: number) {
+  const seconds = Math.floor(ms / 1000);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
 export function activatePartialCompaction(pi: ExtensionAPI, settings: Settings) {
@@ -24,22 +29,51 @@ export function activatePartialCompaction(pi: ExtensionAPI, settings: Settings) 
     if (tokens == null) return;
     const plan = history.plan(tokens, settings);
     if (!plan) return;
-    const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(120_000), ...(turn ? [turn] : [])]);
-    if (ctx.hasUI) ctx.ui.setStatus(checkpointType, "Compacting older context…");
+    const { timeoutMs, trigger } = settings;
+    const deadline = new AbortController();
+    const signal = AbortSignal.any([lifetime.signal, deadline.signal, ...(turn ? [turn] : [])]);
+    const progress: CompactionProgress = { phase: "preparing" };
+    const started = performance.now();
+    const elapsed = () => Math.round(performance.now() - started);
+    const details = () => ({ trigger, contextTokens: tokens, prefixItems: plan.prefix.length, timeoutMs, durationMs: elapsed() });
+    const ui = ctx.hasUI ? ctx.ui : undefined;
+    const limit = timeoutMs % 1000 ? `${timeoutMs} ms` : clock(timeoutMs);
+    const update = () => ui?.setStatus(checkpointType, `Compacting older context… ${clock(elapsed())} / ${limit}`);
+    const timeout = setTimeout(() => deadline.abort(), timeoutMs);
+    const ticker = ui ? setInterval(update, 1000) : undefined;
+    let result;
     try {
-      const { output, usage } = await compactPrefix(ctx, payload, plan.prefix, signal);
+      update();
+      result = await compactPrefix(ctx, payload, plan.prefix, signal, progress);
       if (signal.aborted || modelKey(ctx) !== key) return;
-      pi.appendEntry(checkpointType, plan.checkpoint(output));
-      if (usage) pi.appendUsage({ kind: "partial-compaction", provider: model.provider, model: model.id, usage });
-      return plan.replay(output);
+      pi.appendEntry(checkpointType, { ...plan.checkpoint(result.output), ...details() });
     } catch (error) {
-      if (ctx.hasUI && !lifetime.signal.aborted && !turn?.aborted) {
-        const reason = signal.aborted ? "timed out" : error instanceof CompactionError ? error.message : undefined;
-        ctx.ui.notify(`Partial compaction failed${reason ? ` (${reason})` : ""}. Keeping the previous context.`, "warning");
+      if (lifetime.signal.aborted || turn?.aborted || modelKey(ctx) !== key) return;
+      let reason = error instanceof CompactionError ? error.message : "request failed";
+      if (deadline.signal.aborted) reason = "timeout";
+      else if (result) reason = "could not save checkpoint";
+      const message = reason === "timeout" ? `timed out after ${limit}` : reason;
+      ui?.notify(`Partial compaction failed (${message}). Keeping the previous context.`, "warning");
+      // A failed attempt must never shadow the last usable checkpoint or break its replay.
+      try {
+        pi.appendEntry(`${checkpointType}-failure`, { model: key, ...details(), ...progress, reason });
+      } catch {
+        ui?.notify("Could not save partial compaction diagnostics.", "warning");
       }
+      return;
     } finally {
-      if (ctx.hasUI) ctx.ui.setStatus(checkpointType, undefined);
+      clearTimeout(timeout);
+      clearInterval(ticker);
+      ui?.setStatus(checkpointType, undefined);
     }
+    if (result.usage) {
+      try {
+        pi.appendUsage({ kind: "partial-compaction", provider: model.provider, model: model.id, usage: result.usage });
+      } catch {
+        ui?.notify("Compacted context, but could not record usage.", "warning");
+      }
+    }
+    return plan.replay(result.output);
   }
 
   const remove = [
