@@ -3,10 +3,12 @@
 One [Pi](https://pi.dev) extension, independently switchable modules. Open `/pkg` to see what each module does and change it without restarting Pi.
 
 ```text
-pi-pkg  1/1 enabled
+pi-pkg  1/2 enabled
 
 › [on]  openai-web-search
         Let GPT search the live web through OpenAI or Codex when needed.
+  [off] agent-memory
+        Share local Git memory, recall, warnings and plans across Pi sessions.
 
 ↑↓ move · Space toggle & save · Enter/Esc close
 ```
@@ -41,6 +43,12 @@ Try: **“Search the web for the latest stable Node.js release. Cite the officia
 - Adds `{ "type": "web_search", "external_web_access": true }`. This allows live access; GPT decides when to search. Search queries can leave your conversation, and provider usage limits or fees may apply.
 - Skips requests with no active Pi tools, explicit non-auto tool selection, or an existing search declaration. Turning the module off only removes **this package's** integration.
 - Shows **Searching the web…** in the footer when the provider streams search activity. Links in the model's answer appear as usual. The package doesn't store a separate search log or render a Codex-style sources panel.
+
+### `agent-memory` · off by default
+
+Share versioned Markdown notes, facts, a journal and project plans across local Pi sessions. Turn it on with `/pkg`, then check `/recall-status`. The module creates four dedicated Git repositories under `~/agent-memory`, guards writes and requires `recall` or an explicit skip before other Pi tools on each user request. It never pushes the stores.
+
+**Before enabling:** recall sends candidate summaries and part of the current prompt to the session model in an additional call. QMD provides optional on-device vector search; keyword search works without it. Read the [setup, tool examples and privacy notes](docs/agent-memory.md) before using it with sensitive data.
 
 ## Preferences
 
@@ -87,4 +95,4 @@ export const modelNotice: PkgModule = {
 };
 ```
 
-Keep IDs unique and stable. `activate` runs on startup if enabled, and again each time a module is switched on. Return a cleanup function that removes listeners and clears any UI on disable or shutdown. `pi.on()` already returns an unsubscribe function. Avoid registering permanent commands or shortcuts repeatedly inside `activate`.
+Keep IDs unique and stable. `activate` runs on startup if enabled, and again each time a module is switched on. The optional second argument supplies the current context when enabling from `/pkg`; startup activation gets it in `session_start`. Return a cleanup function that removes listeners and clears any UI on disable or shutdown. `pi.on()` already returns an unsubscribe function. Avoid registering permanent commands or shortcuts repeatedly inside `activate`.

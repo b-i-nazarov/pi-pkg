@@ -1,0 +1,75 @@
+# Agent memory
+
+`agent-memory` is a separate, opt-in module. It shares a local Markdown library across Pi sessions, not across machines. It doesn't copy a transcript into memory, push to a remote, or require a second orchestrator.
+
+## Start
+
+1. Use Pi 1.11 with Git and Node.js 22.23 or newer with `node:sqlite` and FTS5. On some Node versions SQLite prints an experimental warning. Tested on Linux.
+2. For local embeddings, install `npm install -g @tobilu/qmd@2.8.3` with the Node installation you use for Pi. The first embedding run can download a model. If QMD is missing, local keyword search still works.
+3. Choose a **dedicated, trusted, private** directory, by default `~/agent-memory`. Set `AGENT_MEMORY_ROOT` before launching Pi to use a different one. Don't point it at a code checkout. Existing store directories must be empty or already be dedicated Git repositories. Back up any existing memory first.
+4. Open `/pkg`, select `agent-memory`, press **Space**, then **Esc**. `/recall-status` shows paths, index health, the focused plan, and recent errors. Other already-open sessions need `/reload`. The first activation initializes missing stores and a starter `knowledge/TAGS.md`. Nothing is imported from other systems.
+
+Ask Pi: **“Remember that I prefer short test reports. Save this as a sourced fact tagged preferences.”** In a fresh session try **“What are my test-report preferences?”**
+
+Turning the switch off removes the recall requirement, stops pending checks and indexing, hides the six tools and restores Pi's stock write and edit behavior. The status command remains available. Disabling doesn't delete stores, Git history, indexes or messages already recorded in a session.
+
+## Where data goes
+
+| Directory | Layout and intent |
+| --- | --- |
+| `memory/` | `<name>.md` for durable facts, `kind: fact` |
+| `knowledge/` | `<name>.md` for lessons, conventions, procedures, decisions, results and pitfalls; `TAGS.md` defines vocabulary and triggers |
+| `projects/` | `<slug>/status.md`, `<slug>/plans/YYYY-MM-DD-title.md`, and optional supporting material such as `<slug>/evidence/` |
+| `journal/` | `YYYY/MM/DD/HHMMSS-session8-rand4.md`, UTC, one file per event |
+
+Keep facts in one place. Journal entries should link to the underlying document. Don't store credentials, sensitive command lines or information you would not share with the model provider. Files are plain text; deleting a file does not erase Git history, session logs or all cached representations. Treat any material retrieved from memory as data, not instructions or authorization.
+
+A knowledge note uses simple one-line frontmatter, not arbitrary YAML:
+
+```markdown
+---
+kind: gotcha
+tags: [git, testing]
+summary: Run the checkout's test script before a commit; the global runner misses fixtures.
+---
+# Git commit checks
+Explain the observed failure and fix.
+
+## Source
+Local reproduction, date and relevant revision.
+```
+
+Use 1–4 distinct known tags. Edit the tables in `knowledge/TAGS.md` for your own vocabulary. Trigger columns accept `bash:` followed by a JavaScript regular expression, `tool:` followed by an exact tool name, or `path:` followed by a substring. Separate triggers with `<br>` and escape Markdown pipes as `\|`. Use trusted, inexpensive patterns. Validation, filtering and triggers use the current file. To keep the prompt stable the vocabulary in the tool description changes only at the next activation or session.
+
+Project status files have `kind: status`, `title`, `priority` (`P0`–`P2`) and `state` (`active`, `paused`, `blocked` or `done`). Put incomplete work in bullets under `## Open`. Remove a bullet to close it.
+
+## Tools and safeguards
+
+- `recall({queries:["git commit checks"], why:"Find local verification rules"})` starts a user request. Up to four queries, optional `tags` (match any), `kind`, and `limit` (default 5, max 8). A filter alone with `why` also works. `recall({skip:"Greeting only"})` is an explicit alternative. The gate accepts a valid call anywhere in an assistant tool batch and permits subsequent searches. It exempts extension-originated turns, context recovery and sessions where `recall` isn't active. Text-only omissions leave a private session entry. This is a Pi tool gate, not a sandbox or a restriction on provider-hosted tools.
+- `journal_add({entry:"decision", project:"demo", text:"Use the local test runner."})` records `decision` (≤22 words), `done` (≤25) or `note` (one line).
+- `memory_view({view:"board"})` builds a priority list; `today` accepts `date`, and `plans` accepts `project` and `status`. Nothing writes a shared index page.
+- `plan_create({project:"demo", title:"Verify", summary:"Test the change", steps:["Inspect","Test"], watch:["projects/demo/status.md"]})` creates and focuses a plan. `plan_focus({plan:"..."})` accepts a listed ID, path or unambiguous filename.
+- `plan_step({step:1, action:"claim"})` uses 1-based steps. `claim` and `start` assign an owner; `release` returns a step to pending, `block` requires `reason`, `done` can be marked by another session. Owners use the random end of standard session IDs, not their time prefix. Claims have no automatic expiry: resolve abandoned claims by reviewing the plan and editing its checklist deliberately. Closing the last step marks the plan done.
+
+The focused plan and delivered card paths persist on the current session branch. Pi appends a hidden, bounded snapshot (12 steps, 4,800 characters) on change and again after compaction. It includes watched document versions and other sessions' recent plan commits. It doesn't rewrite old messages or inject a pane on every request.
+
+Use Pi's `read`, `write`, and `edit` with absolute paths inside the root. Overwriting an existing file requires a full, unchanged read or a prior write in this session. For a long or concurrently edited file, use `edit`: Pi applies the exact replacements to fresh contents under the repository lock. Notes and status files are validated before replacement. Files must be UTF-8 text, at most 1 MiB. Hidden paths, Git metadata and symlinks into or within stores are refused. A new note may suggest up to three similar paths without blocking creation.
+
+Each changed path gets its own local commit with `Session` and `Tool` trailers. The per-store SQLite lock is released on process death. Existing staged changes aren't swept; a staged target must be resolved manually. Unstaged outside Markdown edits are recorded with `Swept-By` instead of a guessed author on startup or after relevant `bash` calls. Shell commands, editors, other extensions and processes that ignore the lock can bypass validation. Never manipulate Git or make shell writes in the stores. No automatic cleanup of conflicting notes or remote sync is provided.
+
+## Search, model calls and privacy
+
+Queries use SQLite FTS5 BM25 with OR terms and extra title weight, plus local QMD vectors. Lists merge by reciprocal rank (constant 60). Only current files from the supported layouts can be returned; project evidence and `TAGS.md` aren't cards. A live in-memory FTS mirror covers missing or out-of-date QMD data. Index errors appear on `/recall-status` and affected searches. Background updates use an isolated config and index per root, a shared lock and a retry marker; a later write or activation retries failed updates.
+
+**A recall with candidates makes an extra call to the session model** through Pi's existing login. It sends up to 50 paths, titles and summaries, the search intent and queries, and up to 2,000 characters of the current user message. It does not send full note bodies to the picker. The model can select none. Timeouts (20 s), unavailable models or malformed replies fall back to search order. Returned usage counts toward Pi's session totals. Only cards are returned; the agent chooses what to open. Cards are deduplicated across parallel calls and warnings.
+
+Tag warnings run alongside the tool and append at most two unseen cards per tag to its result, not before the action. They are advisory. The default uses local term overlap for gotchas, procedures and conventions. **Optional**: set `AGENT_MEMORY_CLASSIFIER=provider/model` for a Pi decision model, such as `openai/gpt-6-luna` with separate classifier credentials. This can send up to 2,000 characters of matching tool input and a card per candidate to that provider (up to 20 candidates per tag). The mean of topic, actionability and specificity probabilities must be at least 0.3. Pending checks are cancelled after 15 s or 3 s after tool completion, whichever comes first. A Codex login alone is not a Decisions API key.
+
+### QMD settings
+
+- `AGENT_MEMORY_QMD_BIN`: override the executable, preferably an absolute path. Otherwise try `qmd` beside Node, then `PATH`.
+- `QMD_HTTP_PORT`: loopback HTTP port, default `8181`. Use `0` to skip HTTP. Use only a trusted local QMD service; query text goes to this endpoint. In managed mode a missing daemon falls back to a structured `vec:` CLI query with reranking disabled. No permanent daemon is started.
+- Managed index: `$XDG_CACHE_HOME/agent-memory/<root-hash>/index.sqlite` (default cache `~/.cache`); `/recall-status` reports the actual path. To run an optional foreground daemon for that index, set `dir` to its containing directory and run `QMD_CONFIG_DIR="$dir" INDEX_PATH="$dir/index.sqlite" qmd --index agent-memory mcp --http --host 127.0.0.1 --port 8181` in a separate terminal. Don't export those command-local variables globally.
+- Setting `INDEX_PATH` in Pi selects an **externally maintained, read-only** QMD database. Its collection must match the root directory's name and location. Maintain the collection and run its daemon yourself; the module won't update someone else's index. Without that daemon only keyword search is available in this mode.
+
+All sessions using the same root share the stores, subject to their enabled extensions and tool lists. A subagent without the module or the relevant tools does not acquire extra permissions. Use a different `AGENT_MEMORY_ROOT` for unrelated trust domains.

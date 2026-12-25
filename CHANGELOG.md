@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.0]
+
+- Add opt-in `agent-memory`: guarded, versioned Markdown stores, hybrid recall, tag warnings, journal views, shared plans and `/recall-status`. See [setup and privacy](docs/agent-memory.md).
+
 ## [0.1.1]
 
 - Fix `The 'web_search' tool is not available for this request` after `/reload` or enabling search mid-conversation. Pi reconnects before the next eligible Codex request, keeping the conversation intact.

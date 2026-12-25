@@ -36,7 +36,7 @@ export async function showPicker(ctx: ExtensionCommandContext, modules: ModuleSw
         const page = getSelectPageIndex(keys, data, selected, modules.length, pageSize());
         if (matchesKey(data, Key.space)) {
           try {
-            modules[selected]?.toggle();
+            modules[selected]?.toggle(ctx);
             error = "";
           } catch (cause) {
             error = cause instanceof Error ? cause.message : String(cause);

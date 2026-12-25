@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readPreferences, savePreference } from "./preferences.ts";
 
 export interface PkgModule {
@@ -6,14 +6,14 @@ export interface PkgModule {
   description: string;
   defaultEnabled: boolean;
   /** Attach the module and return a function that removes its hooks and UI. */
-  activate(pi: ExtensionAPI): () => void;
+  activate(pi: ExtensionAPI, ctx?: ExtensionContext): () => void;
 }
 
 export interface ModuleSwitch {
   readonly id: string;
   readonly description: string;
   readonly enabled: boolean;
-  toggle(): void;
+  toggle(ctx?: ExtensionContext): void;
 }
 
 export function createSwitches(pi: ExtensionAPI, modules: PkgModule[], path: string): ModuleSwitch[] {
@@ -30,13 +30,13 @@ export function createSwitches(pi: ExtensionAPI, modules: PkgModule[], path: str
       id,
       description,
       get enabled() { return deactivate !== undefined; },
-      toggle() {
+      toggle(ctx) {
         if (deactivate) {
           savePreference(path, id, false);
           deactivate();
           deactivate = undefined;
         } else {
-          const undo = activate(pi);
+          const undo = activate(pi, ctx);
           try {
             savePreference(path, id, true);
             deactivate = undo;
