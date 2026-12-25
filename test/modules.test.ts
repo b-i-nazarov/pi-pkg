@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { registerSessionResourceCleanup } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createSwitches } from "../src/modules.ts";
 import { openaiWebSearch, withWebSearch } from "../src/modules/openai-web-search.ts";
@@ -18,11 +19,12 @@ function configPath(t: TestContext) {
   return join(dir, "pi-pkg.json");
 }
 
-function host() {
+function host(transport = "auto", sessionId = "test-session") {
   type Listener = (event: unknown, ctx: unknown) => unknown;
   const handlers = new Map<string, Set<Listener>>();
   const tools = ["read"];
   const pi = {
+    getSettings: () => ({ transport }),
     getActiveTools: () => tools,
     on(name: string, handler: Listener) {
       const listeners = handlers.get(name) ?? new Set<Listener>();
@@ -34,7 +36,8 @@ function host() {
   function emit(name: string, event = {}, ctx = {}) {
     return [...(handlers.get(name) ?? [])].map((handler) => handler(event, ctx));
   }
-  const request = (model = codex) => emit("before_provider_request", { payload: {} }, { model });
+  const sessionManager = { getSessionId: () => sessionId };
+  const request = (model = codex) => emit("before_provider_request", { payload: {} }, { model, sessionManager });
   return { pi, tools, emit, request };
 }
 
@@ -68,6 +71,38 @@ test("only targets GPT on the matching OpenAI transports and honors no-tools", (
   assert.deepEqual(request({ ...codex, id: "qwen" }), [undefined]);
   tools.length = 0;
   assert.deepEqual(request(), [undefined]);
+});
+
+test("refreshes only this Codex connection once after reload or a mid-session toggle", (t) => {
+  const closed: (string | undefined)[] = [];
+  t.after(registerSessionResourceCleanup((id) => { closed.push(id); }));
+  const { pi, request, emit } = host();
+  const mod = createSwitches(pi, [openaiWebSearch], configPath(t))[0]!;
+  emit("session_start", { reason: "startup" });
+  request();
+  assert.deepEqual(closed, []);
+  emit("session_start", { reason: "reload" });
+  request({ ...codex, provider: "openai", api: "openai-responses" });
+  assert.deepEqual(closed, []);
+  request();
+  request();
+  assert.deepEqual(closed, ["test-session"]);
+  mod.toggle();
+  request();
+  mod.toggle();
+  request();
+  request();
+  assert.deepEqual(closed, ["test-session", "test-session"]);
+});
+
+test("does not clear SSE or global resources", (t) => {
+  const closed: (string | undefined)[] = [];
+  t.after(registerSessionResourceCleanup((id) => { closed.push(id); }));
+  for (const { pi, request } of [host("sse"), host("websocket", "")]) {
+    openaiWebSearch.activate(pi);
+    assert.deepEqual(request(), [{ tools: [search] }]);
+  }
+  assert.deepEqual(closed, []);
 });
 
 test("switches change live, clean up listeners and survive a fresh session", (t) => {

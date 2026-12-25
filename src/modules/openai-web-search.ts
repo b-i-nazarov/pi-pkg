@@ -1,3 +1,4 @@
+import { cleanupSessionResources } from "@earendil-works/pi-ai";
 import type { PkgModule } from "../modules.ts";
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -42,13 +43,30 @@ export const openaiWebSearch: PkgModule = {
       hideStatus = undefined;
     }
 
-    const removeRequest = pi.on("before_provider_request", ({ payload }, { model }) => {
+    // /reload keeps Pi's socket alive. A /pkg activation after startup doesn't
+    // get session_start at all, so assume the connection may already be in use.
+    let reconnect = true;
+    const removeStart = pi.on("session_start", ({ reason }) => {
+      reconnect = reason === "reload";
+    });
+    const removeRequest = pi.on("before_provider_request", ({ payload }, { model, sessionManager }) => {
       injected = false;
-      if (!model?.id.startsWith("gpt-")) return;
+      if (!model) return;
       const codex = model.provider === "openai-codex" && model.api === "openai-codex-responses";
       const openai = model.provider === "openai" && model.api === "openai-responses";
-      if ((!codex && !openai) || pi.getActiveTools().length === 0) return;
-      const updated = withWebSearch(payload);
+      if (!codex && !openai) return;
+      const eligible = model.id.startsWith("gpt-") && pi.getActiveTools().length > 0;
+      const updated = eligible ? withWebSearch(payload) : undefined;
+
+      if (codex) {
+        // Codex can reject a hosted tool added after a client tool call on the
+        // same WebSocket. Drop only this session's cached state before sending.
+        if (updated && reconnect && pi.getSettings().transport !== "sse") {
+          const id = sessionManager.getSessionId();
+          if (id) cleanupSessionResources(id); // No ID would clear ALL sessions.
+        }
+        reconnect = !updated;
+      }
       injected = updated !== undefined;
       return updated;
     });
@@ -64,6 +82,7 @@ export const openaiWebSearch: PkgModule = {
     });
     const removeCleanup = pi.on("agent_settled", clearStatus);
     return () => {
+      removeStart();
       removeRequest();
       removeProgress();
       removeCleanup();
