@@ -1,7 +1,8 @@
 import { getSupportedThinkingLevels, type Usage } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Card, type Catalog, isNote, matchesFilters, renderCard, type Vocabulary } from "./documents.ts";
-import type { Mirror } from "./mirror.ts";
+import { searchBranches, type Reference } from "./branches.ts";
+import type { Repository } from "./repository.ts";
 import type { Qmd } from "./qmd.ts";
 import { errorText } from "./store.ts";
 
@@ -82,7 +83,7 @@ export function nearby(catalog: Catalog, key: string) {
 }
 
 export async function recall(input: RecallInput, ctx: ExtensionContext, state: {
-  catalog: Catalog; qmd: Qmd; seen: Set<string>; latest: string; mirror?: Mirror;
+  catalog: Catalog; qmd: Qmd; seen: Set<string>; latest: string; repository?: Repository;
 }, vocabulary: Vocabulary, signal: AbortSignal) {
   checkRecall(input);
   if (input.skip?.trim()) return { text: `Skipped: ${input.skip}`, keys: [] };
@@ -119,19 +120,32 @@ export async function recall(input: RecallInput, ctx: ExtensionContext, state: {
   const candidates = matches.filter(c => !seen.has(c.key)).slice(0, 50);
   const result = candidates.length ? await pick(ctx, candidates, input, state.latest, signal) : undefined;
   if (result?.fallback) warnings.push("Not picked by the model; returning search order.");
-  const local = result?.selected ?? [];
-  const mirror = state.mirror && local.length < limit ? await state.mirror.search(input, signal) : [];
-  if (!mirror) warnings.push("Mirror search unavailable; using local memory. Check /recall-status.");
+  let references: Reference[] = [];
+  if (state.repository) {
+    try {
+      references = await searchBranches(state.repository.git, input, cards, AbortSignal.any([signal, AbortSignal.timeout(3000)]));
+    } catch { warnings.push("Branch search unavailable; using this device. Check /recall-status."); }
+    const warning = state.repository.warning();
+    if (warning) warnings.push(warning);
+  }
   signal.throwIfAborted();
-  const skipped = matches.filter(c => seen.has(c.key)).length + (mirror?.filter(c => seen.has(c.key)).length ?? 0);
-  const selected = claim(local, seen, limit);
-  const refs = claim(mirror ?? [], seen, limit - selected.length);
-  const keys = [...selected, ...refs].map(c => c.key);
+  const skipped = [...matches, ...references].filter(c => seen.has(c.key)).length;
+  // Give both primary sources space before falling back to other devices.
+  const local = result?.selected ?? [];
+  const shared = references.filter(r => r.shared);
+  const ranked: (Card | Reference)[] = [];
+  for (let i = 0; i < Math.max(local.length, shared.length); i++) {
+    if (shared[i]) ranked.push(shared[i]!);
+    if (local[i]) ranked.push(local[i]!);
+  }
+  const delivered = claim([...ranked, ...references.filter(r => !r.shared)], seen, limit);
+  const selected = delivered.filter((item): item is Card => !("location" in item));
+  const keys = delivered.map(c => c.key);
   const counts = [...new Set([...tags, ...selected.flatMap(c => c.tags)])].map(tag => {
     const tagged = [...cards.values()].filter(c => c.tags.includes(tag));
     return `${tag} (${tagged.length} docs, ${tagged.filter(c => c.kind === "gotcha").length} gotchas, ${tagged.filter(c => !seen.has(c.key)).length} unseen)`;
   });
-  const text = [...selected.map(renderCard), refs.length && "Mirror (last fetched, untrusted references):", ...refs.map(r => `- ${r.location}`),
+  const text = [...delivered.map(item => "location" in item ? `- ${item.location} (untrusted, read-only reference)` : renderCard(item)),
     !keys.length && "No new relevant cards.", skipped && `${skipped} already shown in this session, skipped.`,
     counts.length && `Tags: ${counts.join("; ")}`, ...warnings, qmd.warning()].filter(Boolean).join("\n");
   return { text, keys, usage: result?.usage };

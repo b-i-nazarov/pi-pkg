@@ -1,5 +1,5 @@
 import { createEditToolDefinition, createWriteToolDefinition, type ExtensionAPI, type ToolResultEvent } from "@earendil-works/pi-coding-agent";
-import { isNote, validate, vocabulary, vocabularyKey, type Catalog } from "./documents.ts";
+import { isNote, starter, validate, vocabulary, vocabularyKey, type Catalog } from "./documents.ts";
 import { nearby } from "./recall.ts";
 import { hash, type Stores } from "./store.ts";
 
@@ -59,7 +59,7 @@ export function installGuards(pi: ExtensionAPI, state: GuardState, cwd: string) 
   const edit = createEditToolDefinition(cwd);
   function checked(key: string, text: string) {
     const clean = text.replace(/\[h:[^\]\r\n]+\]/g, "");
-    validate(key, clean, vocabulary(key === vocabularyKey ? clean : stores.read(vocabularyKey) ?? ""));
+    validate(key, clean, vocabulary(key === vocabularyKey ? clean : stores.read(vocabularyKey) ?? starter));
     return clean;
   }
   const tools = pi.getAllTools();

@@ -8,7 +8,7 @@ pi-pkg  1/3 enabled
 › [on]  openai-web-search
         Let GPT search the live web through OpenAI or Codex when needed.
   [off] agent-memory
-        Share local Git memory, recall, warnings and plans across Pi sessions.
+        Share Git memory, recall, warnings and plans across Pi sessions, with optional device sync.
   [off] partial-compaction
         Compact older OpenAI or Codex history, keeping recent turns and the latest tool results.
 
@@ -48,7 +48,7 @@ Try: **“Search the web for the latest stable Node.js release. Cite the officia
 
 ### `agent-memory` · off by default
 
-Share versioned Markdown notes, facts, a journal and project plans across local Pi sessions. Turn it on with `/pkg`, then check `/recall-status`. The module creates four dedicated Git repositories under `~/agent-memory`, guards writes and requires `recall` or an explicit skip before other Pi tools on each user request. It never pushes the stores. Optionally set `AGENT_MEMORY_MIRROR` to a separate, trusted Git clone to include read-only references from its fetched shared and per-device snapshots in `recall`. See [mirror setup](docs/agent-memory.md#read-only-mirror).
+Share notes, facts, a journal and project plans across Pi sessions. Turn it on with `/pkg`, then check `/recall-status`. By default the four local stores under `~/agent-memory` stay offline. In [repository mode](docs/agent-memory.md#repository-mode), `AGENT_MEMORY_REPO` selects a single private clone instead. `recall` searches shared knowledge and all devices. Validated changes **automatically push to this device’s branch**, never to `main`. Review the publishing settings before enabling it.
 
 **Before enabling:** recall sends candidate summaries and part of the current prompt to the session model in an additional call. QMD provides optional on-device vector search; keyword search works without it. Read the [setup, tool examples and privacy notes](docs/agent-memory.md) before using it with sensitive data.
 

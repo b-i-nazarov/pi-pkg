@@ -6,6 +6,7 @@ import { test, type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createSwitches } from "../src/modules.ts";
 import { agentMemory } from "../src/modules/agent-memory/index.ts";
+import { fixture, git, note, shared } from "./repository-fixture.ts";
 
 function host(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "pkg-module-"));
@@ -14,9 +15,9 @@ function host(t: TestContext) {
   process.env.AGENT_MEMORY_ROOT = root;
   process.env.INDEX_PATH = join(dir, "missing.sqlite");
   delete process.env.AGENT_MEMORY_CLASSIFIER;
-  delete process.env.AGENT_MEMORY_MIRROR;
+  delete process.env.AGENT_MEMORY_REPO;
   t.after(() => {
-    for (const key of ["AGENT_MEMORY_ROOT", "INDEX_PATH", "AGENT_MEMORY_CLASSIFIER", "AGENT_MEMORY_MIRROR"]) {
+    for (const key of ["AGENT_MEMORY_ROOT", "INDEX_PATH", "AGENT_MEMORY_CLASSIFIER", "AGENT_MEMORY_REPO"]) {
       if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
     }
     rmSync(dir, { recursive: true, force: true });
@@ -96,24 +97,35 @@ test("opt-in, user gate, parallel recall, extension messages, text-only audit, r
   await emit("session_shutdown"); assert.ok(!active.has("recall"));
 });
 
-test("mirror opt-in follows module lifetime, skips do no lookup, and failure preserves local recall", async t => {
+test("repository mode uses one clone for tools, searches shared refs, and never initializes the standalone stores", async t => {
   const { mod, ctx, root, call, status, tools } = host(t);
+  const { clone, origin } = fixture(t);
+  const repo = clone("dev");
+  delete process.env.AGENT_MEMORY_ROOT;
+  process.env.AGENT_MEMORY_REPO = repo;
+  assert.equal(existsSync(join(repo, "knowledge")), false);
   mod.toggle(ctx);
-  await call("write", { path: join(root, "knowledge/local.md"),
-    content: "---\nkind: gotcha\ntags: [git]\nsummary: Local instruction\n---\n## Source\nTest\n" });
-  assert.match(await status(), /Mirror: off/);
-  assert.doesNotMatch(tools.get("recall")!.description, /mirror/i);
-  mod.toggle();
-  process.env.AGENT_MEMORY_MIRROR = join(ctx.cwd, "missing-mirror");
-  mod.toggle(ctx);
-  await call("recall", { skip: "Greeting" });
-  assert.match(await status(), /Mirror: .*not queried/);
+  await call("memory_view", { view: "board" });
+  assert.match(await status(), /Repository: machine\/dev/);
+  assert.match(tools.get("recall")!.description, /memory_view/);
+  assert.equal(existsSync(root), false);
+  assert.equal(existsSync(join(repo, "memory/.git")), false);
+  assert.match((await call("recall", { skip: "Greeting" })).content[0]!.text, /Skipped/);
   await assert.rejects(call("recall", { tags: ["missing"], why: "Unknown tag" }), /Unknown tag/);
-  assert.match(await status(), /Mirror: .*not queried/);
-  const result = await call("recall", { tags: ["git"], why: "Find rules" });
-  assert.match(result.content[0]!.text, /Local instruction/);
-  assert.match(result.content[0]!.text, /Mirror search unavailable/);
-  assert.match(await status(), /Mirror: .*unavailable/);
+  const result = await call("recall", { tags: ["testing"], why: "Find rules" });
+  assert.ok(result.content[0]!.text.includes("origin/main:" + shared));
+  const read = await call("memory_view", { view: "reference", reference: "origin/main:" + shared });
+  assert.match(read.content[0]!.text, /Shared summary/);
+  await assert.rejects(call("write", { path: join(repo, shared), content: note("no") }), /Unknown memory store/);
+  const path = join(repo, "knowledge/local.md");
+  await call("write", { path, content: note("Local") });
+  await call("edit", { path, edits: [{ oldText: "Local summary", newText: "Changed summary" }] });
+  await call("write", { path: join(repo, "projects/demo/status.md"), content: "---\nkind: status\ntitle: Demo\nstate: active\npriority: P2\n---\n" });
+  await call("plan_create", { project: "demo", title: "Test plan", summary: "Plan", steps: ["Verify"] });
+  await call("plan_step", { step: 1, action: "done" });
+  assert.match((await call("memory_view", { view: "plans" })).content[0]!.text, /done/);
+  assert.match(git(repo, "show", "machine/dev:knowledge/local.md"), /Changed summary/);
+  assert.equal(git(origin, "rev-parse", "main"), git(repo, "rev-parse", "HEAD"));
   mod.toggle();
   assert.equal(tools.get("recall")?.exposure, "hidden");
   assert.match(await status(), /agent-memory is off/);

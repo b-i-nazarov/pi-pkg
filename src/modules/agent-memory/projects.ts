@@ -28,7 +28,7 @@ export async function journal(stores: Stores, change: Change, input: {
   const key = `journal/${day(now).replaceAll("-", "/")}/${time.slice(11, 19).replaceAll(":", "")}-${owner(change.session)}-${randomBytes(2).toString("hex")}.md`;
   await stores.change(key, change, old => {
     if (old !== undefined) throw new Error("Journal path collision; try again");
-    return `---\nentry: ${entry}\n${project ? `project: ${slug(project)}\n` : ""}session: ${line(change.session, "session")}\ntime: ${time}\n---\n${text}\n`;
+    return `---\nentry: ${entry}\n${project ? `project: ${slug(project)}\n` : ""}session: ${stores.sessionLabel(line(change.session, "session"))}\ntime: ${time}\n---\n${text}\n`;
   });
   return key;
 }
