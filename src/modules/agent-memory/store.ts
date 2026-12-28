@@ -77,8 +77,13 @@ export async function locked<T>(file: string, work: () => Promise<T>, signal?: A
   }
 }
 
-async function git(repo: string, ...args: string[]) {
+export function gitEnv() {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  return { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" };
+}
+
+async function git(repo: string, ...args: string[]) {
+  const env = gitEnv();
   const until = Date.now() + 3000;
   for (;;) {
     try {
@@ -86,7 +91,7 @@ async function git(repo: string, ...args: string[]) {
         "-c", "user.name=pi agent-memory",
         "-c", "user.email=agent-memory@localhost", "-c", "commit.gpgSign=false", "-c", "core.fsmonitor=false",
         "-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", ...args], {
-        cwd: repo, env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" },
+        cwd: repo, env,
         timeout: 10_000, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024,
       });
       return stdout;
@@ -111,6 +116,7 @@ export interface Change { session: string; tool: string; signal?: AbortSignal }
 export class Stores {
   readonly root: string;
   onCommit = () => {};
+  sessionLabel(session: string) { return session; }
 
   constructor(root = process.env.AGENT_MEMORY_ROOT || "~/agent-memory") {
     this.root = expand(root);
@@ -210,23 +216,29 @@ export class Stores {
         if (!status.startsWith("??") && !status.startsWith(" ")) throw new Error(`Resolve staged changes first: ${key}`);
         await this.commit(repo, file, change, true, status.startsWith("??"));
       }
-      const next = (await build(old)).replace(/\[h:[^\]\r\n]+\]/g, "");
-      if (Buffer.byteLength(next) > maxBytes || next.includes("\0") || next.includes("\uFFFD")) throw new Error("Expected memory text of at most 1 MiB");
-      change.signal?.throwIfAborted();
-      if (this.read(key) !== old) throw new Error(`Changed during edit: ${key}; read again`);
-      if (old !== next) {
-        atomic(target, next);
-        try { await this.commit(repo, file, change, false, old === undefined); }
-        catch (error) {
-          if (this.read(key) === next) {
-            if (old === undefined) rmSync(target);
-            else atomic(target, old);
-          }
-          throw error;
-        }
-      }
-      return next;
+      return this.apply(key, change, old, build, () => this.commit(repo, file, change, false, old === undefined));
     }, change.signal);
+  }
+
+  protected async apply(key: string, change: Change, old: string | undefined,
+    build: (current: string | undefined) => Promise<string> | string, commit: (next: string) => Promise<void>) {
+    const target = this.path(key);
+    const next = (await build(old)).replace(/\[h:[^\]\r\n]+\]/g, "");
+    if (Buffer.byteLength(next) > maxBytes || next.includes("\0") || next.includes("\uFFFD")) throw new Error("Expected memory text of at most 1 MiB");
+    change.signal?.throwIfAborted();
+    if (this.read(key) !== old) throw new Error(`Changed during edit: ${key}; read again`);
+    if (old !== next) {
+      atomic(target, next);
+      try { await commit(next); }
+      catch (error) {
+        if (this.read(key) === next) {
+          if (old === undefined) rmSync(target);
+          else atomic(target, old);
+        }
+        throw error;
+      }
+    }
+    return next;
   }
 
   async sweep(session: string, signal?: AbortSignal) {

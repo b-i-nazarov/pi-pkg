@@ -1,17 +1,51 @@
 # Agent memory
 
-`agent-memory` is a separate, opt-in module. It shares a local Markdown library across Pi sessions, not across machines. It doesn't copy a transcript into memory, push to a remote, or require a second orchestrator.
+`agent-memory` is opt-in. Choose local-only storage (the default) or one private Git repository shared by multiple machines. Only repository mode fetches and pushes.
 
 ## Start
 
 1. Use Pi 1.11 with Git and Node.js 22.23 or newer with `node:sqlite` and FTS5. On some Node versions SQLite prints an experimental warning. Tested on Linux.
 2. For local embeddings, install `npm install -g @tobilu/qmd@2.8.3` with the Node installation you use for Pi. The first embedding run can download a model. If QMD is missing, local keyword search still works.
-3. Choose a **dedicated, trusted, private** directory, by default `~/agent-memory`. Set `AGENT_MEMORY_ROOT` before launching Pi to use a different one. Don't point it at a code checkout. Existing store directories must be empty or already be dedicated Git repositories. Back up any existing memory first.
-4. Open `/pkg`, select `agent-memory`, press **Space**, then **Esc**. `/recall-status` shows paths, index health, the focused plan, and recent errors. Other already-open sessions need `/reload`. The first activation initializes missing stores and a starter `knowledge/TAGS.md`. Nothing is imported from other systems.
+3. For [repository mode](#repository-mode), configure the clone and publishing policy below before launching Pi. Otherwise use a **dedicated, trusted, private** local directory (default `~/agent-memory`, or set `AGENT_MEMORY_ROOT`). Local-only stores must be empty or already dedicated Git repositories. Back up existing memory first.
+4. Open `/pkg`, select `agent-memory`, press **Space**, then **Esc**. `/recall-status` shows paths, index health, the focused plan, and recent errors. Other already-open sessions need `/reload`. In local-only mode, first activation initializes missing stores and a starter `knowledge/TAGS.md`.
 
 Ask Pi: **“Remember that I prefer short test reports. Save this as a sourced fact tagged preferences.”** In a fresh session try **“What are my test-report preferences?”**
 
 Turning the switch off removes the recall requirement, stops pending checks and indexing, hides the six tools and restores Pi's stock write and edit behavior. `/recall-status` and `/plan` remain registered but do not access the stores when disabled. Disabling doesn't delete stores, Git history, indexes or messages already recorded in a session.
+
+## Repository mode
+
+Use **one dedicated private clone per machine** instead of a second local library plus a mirror. Opting in enables network transfers and **automatic publication** of validated memory writes, including journal entries, project status and plans. Everyone with access to the repository can read every branch. Do not enable it for data you lack permission to publish. A basic credential check cannot catch all sensitive text.
+
+### Set up a device
+
+Use a full, trusted clone with `main` checked out. On `main`, keep shared facts and knowledge in `shared/memory/` and `shared/knowledge/`. Its `.gitignore` must ignore the four device directories at the root (`/memory/`, `/knowledge/`, `/projects/`, `/journal/`). Do not track those directories on `main`. Existing device branches must contain only supported Markdown at the original relative paths. No nested repositories, linked worktrees or symlinked roots.
+
+For GitHub, use an HTTPS origin and an authenticated GitHub CLI. Check the URL against the **intended private repository** before pinning it. The fetch and push destinations must both equal the pin. Each clone gets one unique `memory.machine` label (1–48 lowercase letters, digits, underscores or hyphens, starting with a letter or digit). Keep an existing label. Example for a laptop, before starting Pi:
+
+```sh
+cd "$HOME/repos/agent-memory"
+git remote -v
+git config --local memory.machine laptop
+git config --local memory.syncOrigin https://github.com/OWNER/REPO.git
+unset AGENT_MEMORY_ROOT
+export AGENT_MEMORY_REPO="$HOME/repos/agent-memory"
+pi
+```
+
+Replace the example destination with the exact verified URL, including whether it ends with `.git`. An absolute path to a trusted local bare remote also works for offline installations and tests. Set the environment variable in the Pi launcher on each device. The module never discovers or creates a clone by itself. Do not reassign a clone to another device or origin.
+
+### Read and write
+
+- `recall` prioritizes shared notes on `origin/main` and this device's working files, then searches the other fetched `origin/machine/<device>` branches. The same kind/tag filters and result limit apply. Cross-branch text search ranks exact phrases and matching terms. Identical contents are deduplicated. The current branch's own fetched copies do not hide offline edits.
+- Other branches return **untrusted references**, not live paths. To inspect one, use e.g. `memory_view({view:"reference", reference:"origin/main:shared/knowledge/build.md"})`. Only a reference already shown in this session branch can be opened. If its blob changed, search again. Opening it exposes the contents to the model; automatic lookup does not send those bodies to the picker. Remote plans are context, not active claims. Board, plan editing, triggers, vocabulary and QMD use this device's working files only.
+- Pi writes directly under the configured clone, e.g. `knowledge/build.md`. It restores missing working files from this device's branch and uses the starter vocabulary until you save your own `knowledge/TAGS.md`. Each validated change gets a commit on `machine/<device>` with a temporary index, without switching branches or modifying the index on `main`. Only the selected path is committed. Outside edits are never swept into outgoing commits. Do not edit working files by hand or use Git cleanup commands that remove ignored files.
+- Sync runs on activation, after changes and every five minutes while enabled. GitHub transfers require an exact, private repository identity check. A successful write means **saved locally**, not necessarily pushed. Check `/recall-status` for sync status. Offline work stays committed and searchable; pending commits retry on the next sync, including after restart. Divergence, an unexpected local commit or a deleted device branch stops publication. Inspect both tips and reconcile manually; there is no automatic merge or force push.
+- Promote a reusable fact or lesson separately, only with approval. Review the selected document, strip machine-specific details and prepare a change to its `shared/` path on `main`. Never merge an entire device branch. Devices see the approved version after fetching.
+
+### Move from local-only storage
+
+Stop Pi sessions first and back up the old stores. Review the intended remote, device label and publishing policy. Start with the configured clone; existing device snapshots in it are restored without importing the old library. Compare any missing local notes and bring over **only approved documents** using the guarded tools. Those writes will publish. Do not copy nested `.git` directories, logs, credentials, evidence, old claims or caches. Retire any previous snapshot publisher for that device. To return to local-only mode, stop Pi, unset `AGENT_MEMORY_REPO` and restart with the original root. The old stores have not been synchronized.
 
 ## Open and edit a plan
 
@@ -66,13 +100,13 @@ The focused plan and delivered card paths persist on the current session branch.
 
 Use Pi's `read`, `write`, and `edit` with absolute paths inside the root. Overwriting an existing file requires a full, unchanged read or a prior write in this session. For a long or concurrently edited file, use `edit`: Pi applies the exact replacements to fresh contents under the repository lock. Notes and status files are validated before replacement. Files must be UTF-8 text, at most 1 MiB. Hidden paths, Git metadata and symlinks into or within stores are refused. A new note may suggest up to three similar paths without blocking creation.
 
-Each changed path gets its own local commit with `Session` and `Tool` trailers. The per-store SQLite lock is released on process death. Existing staged changes aren't swept; a staged target must be resolved manually. Unstaged outside Markdown edits are recorded with `Swept-By` instead of a guessed author on startup or after relevant `bash` calls. Shell commands, editors, other extensions and processes that ignore the lock can bypass validation. Never manipulate Git or make shell writes in the stores. No automatic cleanup of conflicting notes or remote sync is provided.
+**Local-only mode:** Each changed path gets its own local commit with `Session` and `Tool` trailers. The per-store SQLite lock is released on process death. Existing staged changes aren't swept; a staged target must be resolved manually. Unstaged outside Markdown edits are recorded with `Swept-By` instead of a guessed author on startup or after relevant `bash` calls. Shell commands, editors, other extensions and processes that ignore the lock can bypass validation. Never manipulate Git or make shell writes in the stores. No automatic cleanup of conflicting notes or remote sync is provided.
 
 ## Search, model calls and privacy
 
-Queries use SQLite FTS5 BM25 with OR terms and extra title weight, plus local QMD vectors. Lists merge by reciprocal rank (constant 60). Only current files from the supported layouts can be returned; project evidence and `TAGS.md` aren't cards. A live in-memory FTS mirror covers missing or out-of-date QMD data. Index errors appear on `/recall-status` and affected searches. Background updates use an isolated config and index per root, a shared lock and a retry marker; a later write or activation retries failed updates.
+Queries use SQLite FTS5 BM25 with OR terms and extra title weight, plus local QMD vectors. Lists merge by reciprocal rank (constant 60). Only current local files from the supported layouts become cards; project evidence and `TAGS.md` aren't cards. A live in-memory FTS mirror covers missing or out-of-date QMD data. Index errors appear on `/recall-status` and affected searches. Background updates use an isolated config and index per root, a shared lock and a retry marker; a later write or activation retries failed updates.
 
-**A recall with candidates makes an extra call to the session model** through Pi's existing login. It sends up to 50 paths, titles and summaries, the search intent and queries, and up to 2,000 characters of the current user message. It does not send full note bodies to the picker. The model can select none. Timeouts (20 s), unavailable models or malformed replies fall back to search order. Returned usage counts toward Pi's session totals. Only cards are returned; the agent chooses what to open. Cards are deduplicated across parallel calls and warnings.
+**A recall with candidates makes an extra call to the session model** through Pi's existing login. It sends up to 50 paths, titles and summaries, the search intent and queries, and up to 2,000 characters of the current user message. It does not send full note bodies to the picker. The model can select none. Timeouts (20 s), unavailable models or malformed replies fall back to search order. Returned usage counts toward Pi's session totals. This device returns cards; repository mode also returns branch and path references. The agent chooses what to open. Results are deduplicated across parallel calls.
 
 Tag warnings run alongside the tool and append at most two unseen cards per tag to its result, not before the action. They are advisory. The default uses local term overlap for gotchas, procedures and conventions. **Optional**: set `AGENT_MEMORY_CLASSIFIER=provider/model` for a Pi decision model, such as `openai/gpt-6-luna` with separate classifier credentials. This can send up to 2,000 characters of matching tool input and a card per candidate to that provider (up to 20 candidates per tag). The mean of topic, actionability and specificity probabilities must be at least 0.3. Pending checks are cancelled after 15 s or 3 s after tool completion, whichever comes first. A Codex login alone is not a Decisions API key.
 
