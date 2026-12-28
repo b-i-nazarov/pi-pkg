@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Let `agent-memory` recall references from an opt-in, read-only Git mirror (`AGENT_MEMORY_MIRROR`). No automatic fetch, import or publication.
 - Add opt-in `partial-compaction` for OpenAI and Codex. Set the trigger, token threshold, growth between compactions, recent window and last-call retention.
 - Give partial compaction five minutes by default (`timeoutMs`), show elapsed time in the footer and record timing and failure diagnostics in the session.
 

@@ -92,7 +92,7 @@ export function parse(text: string) {
 
 export const isNote = (key: string) => /^(knowledge|memory)\/[^/]+\.md$/.test(key) && key !== vocabularyKey;
 export const isPlan = (key: string) => /^projects\/[^/]+\/plans\/[^/]+\.md$/.test(key);
-const isStatus = (key: string) => /^projects\/[^/]+\/status\.md$/.test(key);
+export const isStatus = (key: string) => /^projects\/[^/]+\/status\.md$/.test(key);
 
 export function validate(key: string, text: string, v: Vocabulary) {
   if (key === vocabularyKey) { vocabulary(text); return; }
@@ -134,6 +134,10 @@ export function card(key: string, text: string): Card {
     status: f.status || f.state, project: key.startsWith("projects/") ? key.split("/")[1] : f.project, priority: f.priority,
     open: body.split(/^## Open[ \t]*$/m)[1]?.split(/^#{1,2} /m)[0]?.match(/^[-*] (.+)/m)?.[1],
   };
+}
+
+export function matchesFilters(c: Card, { kind, tags }: { kind?: string; tags?: string[] }) {
+  return (!kind || kind === c.kind) && (!tags?.length || tags.some(tag => c.tags.includes(tag)));
 }
 
 export function renderCard(c: Card) {

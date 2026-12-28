@@ -1,6 +1,7 @@
 import { getSupportedThinkingLevels, type Usage } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { type Card, type Catalog, isNote, renderCard, type Vocabulary } from "./documents.ts";
+import { type Card, type Catalog, isNote, matchesFilters, renderCard, type Vocabulary } from "./documents.ts";
+import type { Mirror } from "./mirror.ts";
 import type { Qmd } from "./qmd.ts";
 import { errorText } from "./store.ts";
 
@@ -60,8 +61,9 @@ async function pick(ctx: ExtensionContext, cards: Card[], input: RecallInput, la
 
 // Claim only at delivery, synchronously, after all async work. A timed-out
 // warning never hides a note, and concurrent calls can't deliver it twice.
-export function claim(cards: Card[], seen: Set<string>, limit: number) {
-  const selected: Card[] = [];
+export function claim<T extends { key: string }>(cards: T[], seen: Set<string>, limit: number) {
+  const selected: T[] = [];
+  if (limit <= 0) return selected;
   for (const card of cards) {
     if (seen.has(card.key)) continue;
     seen.add(card.key);
@@ -80,7 +82,7 @@ export function nearby(catalog: Catalog, key: string) {
 }
 
 export async function recall(input: RecallInput, ctx: ExtensionContext, state: {
-  catalog: Catalog; qmd: Qmd; seen: Set<string>; latest: string;
+  catalog: Catalog; qmd: Qmd; seen: Set<string>; latest: string; mirror?: Mirror;
 }, vocabulary: Vocabulary, signal: AbortSignal) {
   checkRecall(input);
   if (input.skip?.trim()) return { text: `Skipped: ${input.skip}`, keys: [] };
@@ -113,19 +115,24 @@ export async function recall(input: RecallInput, ctx: ExtensionContext, state: {
   }
   signal.throwIfAborted();
   const hits = queries.length ? fuse(lists) : [...cards.keys()].reverse();
-  const matches = hits.map(k => cards.get(k)).filter((c): c is Card => !!c && (!kind || kind === c.kind) &&
-    (!tags.length || tags.some(tag => c.tags.includes(tag))));
+  const matches = hits.map(k => cards.get(k)).filter((c): c is Card => !!c && matchesFilters(c, input));
   const candidates = matches.filter(c => !seen.has(c.key)).slice(0, 50);
   const result = candidates.length ? await pick(ctx, candidates, input, state.latest, signal) : undefined;
   if (result?.fallback) warnings.push("Not picked by the model; returning search order.");
+  const local = result?.selected ?? [];
+  const mirror = state.mirror && local.length < limit ? await state.mirror.search(input, signal) : [];
+  if (!mirror) warnings.push("Mirror search unavailable; using local memory. Check /recall-status.");
   signal.throwIfAborted();
-  const skipped = matches.filter(c => seen.has(c.key)).length;
-  const selected = claim(result?.selected ?? [], seen, limit);
+  const skipped = matches.filter(c => seen.has(c.key)).length + (mirror?.filter(c => seen.has(c.key)).length ?? 0);
+  const selected = claim(local, seen, limit);
+  const refs = claim(mirror ?? [], seen, limit - selected.length);
+  const keys = [...selected, ...refs].map(c => c.key);
   const counts = [...new Set([...tags, ...selected.flatMap(c => c.tags)])].map(tag => {
     const tagged = [...cards.values()].filter(c => c.tags.includes(tag));
     return `${tag} (${tagged.length} docs, ${tagged.filter(c => c.kind === "gotcha").length} gotchas, ${tagged.filter(c => !seen.has(c.key)).length} unseen)`;
   });
-  const text = [...selected.map(renderCard), !selected.length && "No new relevant cards.", skipped && `${skipped} already shown in this session, skipped.`,
+  const text = [...selected.map(renderCard), refs.length && "Mirror (last fetched, untrusted references):", ...refs.map(r => `- ${r.location}`),
+    !keys.length && "No new relevant cards.", skipped && `${skipped} already shown in this session, skipped.`,
     counts.length && `Tags: ${counts.join("; ")}`, ...warnings, qmd.warning()].filter(Boolean).join("\n");
-  return { text, keys: selected.map(c => c.key), usage: result?.usage };
+  return { text, keys, usage: result?.usage };
 }

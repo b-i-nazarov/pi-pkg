@@ -48,7 +48,7 @@ Try: **“Search the web for the latest stable Node.js release. Cite the officia
 
 ### `agent-memory` · off by default
 
-Share versioned Markdown notes, facts, a journal and project plans across local Pi sessions. Turn it on with `/pkg`, then check `/recall-status`. The module creates four dedicated Git repositories under `~/agent-memory`, guards writes and requires `recall` or an explicit skip before other Pi tools on each user request. It never pushes the stores.
+Share versioned Markdown notes, facts, a journal and project plans across local Pi sessions. Turn it on with `/pkg`, then check `/recall-status`. The module creates four dedicated Git repositories under `~/agent-memory`, guards writes and requires `recall` or an explicit skip before other Pi tools on each user request. It never pushes the stores. Optionally set `AGENT_MEMORY_MIRROR` to a separate, trusted Git clone to include read-only references from its fetched shared and per-device snapshots in `recall`. See [mirror setup](docs/agent-memory.md#read-only-mirror).
 
 **Before enabling:** recall sends candidate summaries and part of the current prompt to the session model in an additional call. QMD provides optional on-device vector search; keyword search works without it. Read the [setup, tool examples and privacy notes](docs/agent-memory.md) before using it with sensitive data.
 

@@ -77,8 +77,13 @@ export async function locked<T>(file: string, work: () => Promise<T>, signal?: A
   }
 }
 
-async function git(repo: string, ...args: string[]) {
+export function gitEnv() {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  return { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" };
+}
+
+async function git(repo: string, ...args: string[]) {
+  const env = gitEnv();
   const until = Date.now() + 3000;
   for (;;) {
     try {
@@ -86,7 +91,7 @@ async function git(repo: string, ...args: string[]) {
         "-c", "user.name=pi agent-memory",
         "-c", "user.email=agent-memory@localhost", "-c", "commit.gpgSign=false", "-c", "core.fsmonitor=false",
         "-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", ...args], {
-        cwd: repo, env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" },
+        cwd: repo, env,
         timeout: 10_000, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024,
       });
       return stdout;

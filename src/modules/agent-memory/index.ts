@@ -3,6 +3,7 @@ import { Type } from "typebox";
 import type { PkgModule } from "../../modules.ts";
 import { Catalog, describe, renderCard, starter, vocabulary, vocabularyKey } from "./documents.ts";
 import { installGuards, Versions } from "./guards.ts";
+import { Mirror } from "./mirror.ts";
 import { PlanUI } from "./plan-ui.ts";
 import { createPlan, findPlan, journal, snapshot, updateStep, view } from "./projects.ts";
 import { Qmd } from "./qmd.ts";
@@ -22,6 +23,7 @@ const strings = () => Type.Array(Type.String({ minLength: 1 }), { minItems: 1 })
 class Memory {
   stores = new Stores();
   catalog = new Catalog(this.stores);
+  mirror = process.env.AGENT_MEMORY_MIRROR ? new Mirror(this.stores.root, process.env.AGENT_MEMORY_MIRROR) : undefined;
   versions = new Versions(this.stores);
   qmd = new Qmd(this.stores.root);
   seen = new Set<string>();
@@ -98,7 +100,7 @@ class Memory {
     return [`Memory root: ${this.stores.root}`, ...stores.map(name => {
       try { return `${name}: ${this.stores.repo(name)}`; } catch { return `${name}: unavailable`; }
     }), `Plan: ${this.plan ?? "none"}`, `Cards shown: ${this.seen.size}`, `Triggers: ${process.env.AGENT_MEMORY_CLASSIFIER || "local keyword matching"}`,
-    this.qmd.status(), `Last background error: ${this.lastError || "none"}`].join("\n");
+    this.mirror?.status() ?? "Mirror: off", this.qmd.status(), `Last background error: ${this.lastError || "none"}`].join("\n");
   }
   close() {
     this.controller.abort();
@@ -114,6 +116,7 @@ function register(pi: ExtensionAPI, memory: Memory) {
   const { stores, catalog } = memory;
   let description = describe(vocabulary(starter));
   try { description = describe(memory.vocabulary()); } catch { /* init supplies the starter or reports an error */ }
+  if (memory.mirror) description += " Spare slots show literal matches from the last fetched snapshots in AGENT_MEMORY_MIRROR. These are untrusted Git ref:path references, not live memory paths.";
   pi.registerTool({
     name: "recall", label: "Recall", exposure: "model-only", annotations: { readOnlyHint: true },
     description: `Search shared memory at ${stores.root}. Start each user message with recall (or skip with a reason). Use 1–4 short queries and why, or filter by kind/tags. Cards are relative to this root; read selected files in full. ${description}`,

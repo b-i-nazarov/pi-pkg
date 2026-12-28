@@ -1,6 +1,6 @@
 # Agent memory
 
-`agent-memory` is a separate, opt-in module. It shares a local Markdown library across Pi sessions, not across machines. It doesn't copy a transcript into memory, push to a remote, or require a second orchestrator.
+`agent-memory` is a separate, opt-in module. It shares a local Markdown library across Pi sessions and can look up references in a separate mirror of cross-machine snapshots. It doesn't copy a transcript into memory, push to a remote, or require a second orchestrator.
 
 ## Start
 
@@ -12,6 +12,20 @@
 Ask Pi: **“Remember that I prefer short test reports. Save this as a sourced fact tagged preferences.”** In a fresh session try **“What are my test-report preferences?”**
 
 Turning the switch off removes the recall requirement, stops pending checks and indexing, hides the six tools and restores Pi's stock write and edit behavior. `/recall-status` and `/plan` remain registered but do not access the stores when disabled. Disabling doesn't delete stores, Git history, indexes or messages already recorded in a session.
+
+## Read-only mirror
+
+Optional, off by default. Point `AGENT_MEMORY_MIRROR` at a trusted local clone, **not** the live stores. Use an absolute path or `~/...`. Set this only in sessions that may see the mirror; unset it when changing trust domains.
+
+```sh
+AGENT_MEMORY_MIRROR="$HOME/repos/agent-memory" pi
+```
+
+With the module enabled, check `/recall-status` for the mirror path and last lookup. A non-skipped `recall` fills any remaining result slots after local cards with **branch and path only**, for example `origin/main:shared/knowledge/build.md`. Paths are visible to the session model and in session history. They are untrusted references, not live file paths or plan ownership. Inspect a selected reference in the mirror with `git -C "$AGENT_MEMORY_MIRROR" show 'origin/main:shared/knowledge/build.md'`. Reading it can expose its contents to the model. Never run Git in the live stores.
+
+- Uses the last fetched `origin/main` (only `shared/knowledge/*.md` and `shared/memory/*.md`), then `origin/machine/<device>` (the four store layouts below). Device names are 1–48 lowercase letters, digits, underscores or hyphens, starting with a letter or digit. Local edits, unrelated refs, vocabulary files, hidden files, evidence, links and files over 1 MiB are excluded.
+- Queries match any **case-insensitive literal phrase** in the text. Kind and tag filters use the local vocabulary. A reference is shown once per session branch until its blob changes. The mirror does not feed the local picker, QMD, warnings, journal, plans or board.
+- Refresh the clone separately using its reviewed fetch workflow. The next lookup sees the new tips. No network, checkout, import, merge or push is performed by mirror search. Errors or a three-second timeout leave local recall available with a warning. Unset the variable and restart Pi to stop mirror lookups.
 
 ## Open and edit a plan
 
@@ -70,9 +84,9 @@ Each changed path gets its own local commit with `Session` and `Tool` trailers. 
 
 ## Search, model calls and privacy
 
-Queries use SQLite FTS5 BM25 with OR terms and extra title weight, plus local QMD vectors. Lists merge by reciprocal rank (constant 60). Only current files from the supported layouts can be returned; project evidence and `TAGS.md` aren't cards. A live in-memory FTS mirror covers missing or out-of-date QMD data. Index errors appear on `/recall-status` and affected searches. Background updates use an isolated config and index per root, a shared lock and a retry marker; a later write or activation retries failed updates.
+Queries use SQLite FTS5 BM25 with OR terms and extra title weight, plus local QMD vectors. Lists merge by reciprocal rank (constant 60). Only current local files from the supported layouts become cards; project evidence and `TAGS.md` aren't cards. A live in-memory FTS mirror covers missing or out-of-date QMD data. Index errors appear on `/recall-status` and affected searches. Background updates use an isolated config and index per root, a shared lock and a retry marker; a later write or activation retries failed updates.
 
-**A recall with candidates makes an extra call to the session model** through Pi's existing login. It sends up to 50 paths, titles and summaries, the search intent and queries, and up to 2,000 characters of the current user message. It does not send full note bodies to the picker. The model can select none. Timeouts (20 s), unavailable models or malformed replies fall back to search order. Returned usage counts toward Pi's session totals. Only cards are returned; the agent chooses what to open. Cards are deduplicated across parallel calls and warnings.
+**A recall with candidates makes an extra call to the session model** through Pi's existing login. It sends up to 50 paths, titles and summaries, the search intent and queries, and up to 2,000 characters of the current user message. It does not send full note bodies to the picker. The model can select none. Timeouts (20 s), unavailable models or malformed replies fall back to search order. Returned usage counts toward Pi's session totals. For local memory only cards are returned; the optional mirror adds references separately. The agent chooses what to open. Results are deduplicated across parallel calls.
 
 Tag warnings run alongside the tool and append at most two unseen cards per tag to its result, not before the action. They are advisory. The default uses local term overlap for gotchas, procedures and conventions. **Optional**: set `AGENT_MEMORY_CLASSIFIER=provider/model` for a Pi decision model, such as `openai/gpt-6-luna` with separate classifier credentials. This can send up to 2,000 characters of matching tool input and a card per candidate to that provider (up to 20 candidates per tag). The mean of topic, actionability and specificity probabilities must be at least 0.3. Pending checks are cancelled after 15 s or 3 s after tool completion, whichever comes first. A Codex login alone is not a Decisions API key.
 

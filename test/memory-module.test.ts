@@ -14,8 +14,9 @@ function host(t: TestContext) {
   process.env.AGENT_MEMORY_ROOT = root;
   process.env.INDEX_PATH = join(dir, "missing.sqlite");
   delete process.env.AGENT_MEMORY_CLASSIFIER;
+  delete process.env.AGENT_MEMORY_MIRROR;
   t.after(() => {
-    for (const key of ["AGENT_MEMORY_ROOT", "INDEX_PATH", "AGENT_MEMORY_CLASSIFIER"]) {
+    for (const key of ["AGENT_MEMORY_ROOT", "INDEX_PATH", "AGENT_MEMORY_CLASSIFIER", "AGENT_MEMORY_MIRROR"]) {
       if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
     }
     rmSync(dir, { recursive: true, force: true });
@@ -52,7 +53,12 @@ function host(t: TestContext) {
   const call = (name: string, input: object) => tools.get(name)!.execute("call", input, undefined, undefined, ctx);
   const pref = join(dir, "prefs.json");
   const mod = createSwitches(pi, [agentMemory(pi)], pref)[0]!;
-  return { ctx, root, pi, mod, emit, call, branch, tools, active, pref };
+  const status = async () => {
+    let message = "";
+    await commands.get("recall-status")!("", { ...ctx, hasUI: true, ui: { notify: (text: string) => { message = text; } } } as ExtensionContext);
+    return message;
+  };
+  return { ctx, root, pi, mod, emit, call, branch, tools, active, pref, status };
 }
 
 test("opt-in, user gate, parallel recall, extension messages, text-only audit, restricted tools and teardown", async t => {
@@ -88,6 +94,29 @@ test("opt-in, user gate, parallel recall, extension messages, text-only audit, r
   assert.ok(existsSync(join(root, "knowledge/TAGS.md")));
   mod.toggle(ctx); await call("memory_view", { view: "board" });
   await emit("session_shutdown"); assert.ok(!active.has("recall"));
+});
+
+test("mirror opt-in follows module lifetime, skips do no lookup, and failure preserves local recall", async t => {
+  const { mod, ctx, root, call, status, tools } = host(t);
+  mod.toggle(ctx);
+  await call("write", { path: join(root, "knowledge/local.md"),
+    content: "---\nkind: gotcha\ntags: [git]\nsummary: Local instruction\n---\n## Source\nTest\n" });
+  assert.match(await status(), /Mirror: off/);
+  assert.doesNotMatch(tools.get("recall")!.description, /mirror/i);
+  mod.toggle();
+  process.env.AGENT_MEMORY_MIRROR = join(ctx.cwd, "missing-mirror");
+  mod.toggle(ctx);
+  await call("recall", { skip: "Greeting" });
+  assert.match(await status(), /Mirror: .*not queried/);
+  await assert.rejects(call("recall", { tags: ["missing"], why: "Unknown tag" }), /Unknown tag/);
+  assert.match(await status(), /Mirror: .*not queried/);
+  const result = await call("recall", { tags: ["git"], why: "Find rules" });
+  assert.match(result.content[0]!.text, /Local instruction/);
+  assert.match(result.content[0]!.text, /Mirror search unavailable/);
+  assert.match(await status(), /Mirror: .*unavailable/);
+  mod.toggle();
+  assert.equal(tools.get("recall")?.exposure, "hidden");
+  assert.match(await status(), /agent-memory is off/);
 });
 
 test("snapshot appends once, preserves earlier boundary proposals, resumes and returns after compaction", async t => {
