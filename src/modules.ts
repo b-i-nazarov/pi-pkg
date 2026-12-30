@@ -1,6 +1,11 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readPreferences, savePreference } from "./preferences.ts";
 
+export function canReadProject(pi: ExtensionAPI, ctx: ExtensionContext) {
+  return ctx.isProjectTrusted() && pi.getActiveTools().includes("read") &&
+    pi.getAllTools().some(tool => tool.name === "read" && tool.sourceInfo.source === "builtin");
+}
+
 export interface PkgModule {
   id: string;
   description: string;

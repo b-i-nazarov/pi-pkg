@@ -1,9 +1,10 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { PkgModule } from "../../modules.ts";
+import { canReadProject, type PkgModule } from "../../modules.ts";
 import { Catalog, describe, renderCard, starter, vocabulary, vocabularyKey } from "./documents.ts";
 import { installGuards, Versions } from "./guards.ts";
 import { readReference } from "./branches.ts";
+import { openReader, type MemoryReader } from "./reader.ts";
 import { Repository } from "./repository.ts";
 import { PlanUI } from "./plan-ui.ts";
 import { createPlan, findPlan, journal, snapshot, updateStep, view } from "./projects.ts";
@@ -284,7 +285,7 @@ function attach(pi: ExtensionAPI, memory: Memory) {
 }
 
 // Pi cannot unregister commands. Register once and resolve the live session on use.
-export function agentMemory(pi: ExtensionAPI): PkgModule {
+export function agentMemory(pi: ExtensionAPI): PkgModule & { reader: MemoryReader } {
   let current: Memory | undefined;
   let failure = "";
   pi.registerCommand("plan", {
@@ -306,6 +307,14 @@ export function agentMemory(pi: ExtensionAPI): PkgModule {
   });
   return {
     id: "agent-memory", defaultEnabled: false,
+    reader(ctx, references, signal) {
+      const memory = current;
+      const enabled = () => current === memory && canReadProject(pi, ctx) &&
+        ["recall", "memory_view"].every(name => pi.getActiveTools().includes(name));
+      if (memory && memory.session === ctx.sessionManager.getSessionId() && enabled()) {
+        return openReader(memory, references, signal, enabled);
+      }
+    },
     description: "Share Git memory, recall, warnings and plans across Pi sessions, with optional device sync.",
     activate(api, context) {
       const removers: (() => void)[] = [];

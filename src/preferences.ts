@@ -26,6 +26,10 @@ export function readPreferences(path: string): Record<string, boolean> {
 export function savePreference(path: string, id: string, enabled: boolean) {
   // Merge just this switch, keeping settings saved by other Pi sessions.
   const values = { ...readPreferences(path), [id]: enabled };
+  saveJson(path, values);
+}
+
+export function saveJson(path: string, values: object) {
   mkdirSync(dirname(path), { recursive: true });
   const temp = `${path}.${randomUUID()}.tmp`;
   try {

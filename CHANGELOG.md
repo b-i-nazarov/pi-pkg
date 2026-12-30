@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Add opt-in `btw`: a right-side chat with its own model and thinking level, recent session and plan context, read-only search, text selection and screenshot paste.
 - Add opt-in repository storage to `agent-memory`: recall shared and per-device memory, publish guarded writes to the current device’s branch, and retry offline commits without merging into `main`.
 - Add opt-in `partial-compaction` for OpenAI and Codex. Set the trigger, token threshold, growth between compactions, recent window and last-call retention.
 - Give partial compaction five minutes by default (`timeoutMs`), show elapsed time in the footer and record timing and failure diagnostics in the session.
