@@ -123,6 +123,18 @@ test("switches change live, clean up listeners and survive a fresh session", (t)
   assert.deepEqual(request(), []);
 });
 
+test("shutdown waits for asynchronous cleanup already started by a toggle", async t => {
+  const { pi, emit } = host();
+  let release!: () => void;
+  const cleanup = new Promise<void>(resolve => { release = resolve; });
+  const mod = createSwitches(pi, [{ ...openaiWebSearch, activate: () => () => cleanup }], configPath(t))[0]!;
+  mod.toggle();
+  const [closing] = emit("session_shutdown");
+  assert.equal(closing, cleanup);
+  release();
+  await closing;
+});
+
 test("changing one module preserves preferences for other modules", (t) => {
   const path = configPath(t);
   const { pi, request } = host();

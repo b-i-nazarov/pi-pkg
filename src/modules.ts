@@ -11,7 +11,7 @@ export interface PkgModule {
   description: string;
   defaultEnabled: boolean;
   /** Attach the module and return a function that removes its hooks and UI. */
-  activate(pi: ExtensionAPI, ctx?: ExtensionContext): () => void;
+  activate(pi: ExtensionAPI, ctx?: ExtensionContext): () => void | Promise<void>;
 }
 
 export interface ModuleSwitch {
@@ -29,7 +29,9 @@ export function createSwitches(pi: ExtensionAPI, modules: PkgModule[], path: str
   return modules.map(({ id, description, defaultEnabled, activate }) => {
     const enabled = Object.hasOwn(preferences, id) ? preferences[id] : defaultEnabled;
     let deactivate = enabled ? activate(pi) : undefined;
-    pi.on("session_shutdown", () => deactivate?.());
+    // A toggle is synchronous, but shutdown must wait for any outstanding UI cleanup.
+    let cleanup: void | Promise<void>;
+    pi.on("session_shutdown", () => deactivate ? deactivate() : cleanup);
 
     return {
       id,
@@ -38,7 +40,7 @@ export function createSwitches(pi: ExtensionAPI, modules: PkgModule[], path: str
       toggle(ctx) {
         if (deactivate) {
           savePreference(path, id, false);
-          deactivate();
+          cleanup = deactivate();
           deactivate = undefined;
         } else {
           const undo = activate(pi, ctx);
@@ -46,7 +48,7 @@ export function createSwitches(pi: ExtensionAPI, modules: PkgModule[], path: str
             savePreference(path, id, true);
             deactivate = undo;
           } catch (error) {
-            undo();
+            cleanup = undo();
             throw error;
           }
         }

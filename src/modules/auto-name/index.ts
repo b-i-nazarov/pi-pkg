@@ -2,11 +2,15 @@ import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { PkgModule } from "../../modules.ts";
-import { reportName } from "./herdr.ts";
+import { herdrReporter } from "./herdr.ts";
 import { chooseModel, namingModel } from "./model.ts";
 import { generate } from "./title.ts";
 
-export function autoName(pi: ExtensionAPI, path = join(getAgentDir(), "pi-pkg", "auto-name.json"), report = reportName): PkgModule {
+export function autoName(
+  pi: ExtensionAPI,
+  path = join(getAgentDir(), "pi-pkg", "auto-name.json"),
+  report: (name: string | undefined) => void | Promise<void> = herdrReporter(),
+): PkgModule {
   let active: AbortController | undefined;
   pi.registerCommand("auto-name-model", {
     description: "Choose a model to name new Pi sessions from the first prompt",
@@ -96,7 +100,7 @@ export function autoName(pi: ExtensionAPI, path = join(getAgentDir(), "pi-pkg", 
         lifetime.abort();
         active = undefined;
         cancel();
-        if (session) report(undefined);
+        if (session) return report(undefined);
       };
     },
   };
