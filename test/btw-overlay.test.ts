@@ -26,7 +26,7 @@ const mouse = (type: TuiMouseEvent["type"], x: number, y: number, wheelDelta = 0
 const paragraphs = Array.from({ length: 50 }, (_, i) => `Paragraph ${i} · 文件`).join("\n\n");
 function setup(input: ("text" | "image")[] = ["text", "image"], read: typeof paste = screenshot, existing?: Thread) {
   const model = fauxProvider({ models: [{ id: "observer", input }] }).getModel();
-  const tui = { mode: "fullscreen", terminal: { rows: 30, columns: 148 }, requestRender() {} } as unknown as TUI;
+  const tui = { mode: "fullscreen", getCopyOnSelect: () => false, terminal: { rows: 30, columns: 148 }, requestRender() {} } as unknown as TUI;
   const thread: Thread = existing ?? { provider: model.provider, draft: "Draft?", images: new DraftImages(), references: new Set(),
     turns: [{ question: "Question", imageCount: 0, answer: paragraphs }] };
   const sent: Question[] = [], copied: string[] = [];
@@ -39,7 +39,7 @@ function setup(input: ("text" | "image")[] = ["text", "image"], read: typeof pas
   ui.focused = true;
   const screen = (width = 72) => ui.render(width).map(stripTerminalSequences).join("\n");
   screen();
-  return { ui, sent, thread, screen, copied, update: (s: string) => update(s, "Streaming"), finish: () => finish("Finished") };
+  return { ui, tui, sent, thread, screen, copied, update: (s: string) => update(s, "Streaming"), finish: () => finish("Finished") };
 }
 async function waitFor(check: () => boolean) {
   for (let i = 0; i < 150; i++) { if (check()) return; await delay(10); }
@@ -56,6 +56,7 @@ test("fullscreen selection captures only the popup's plain text, even across wra
   ui.handleMouse(mouse("drag", 84, y + 2));
   ui.handleMouse(mouse("release", 84, y + 2));
   assert.match(ui.render(72).join(""), /\x1b\[7m/);
+  assert.equal(copied.length, 0, "disabled copy-on-select waits for an explicit copy");
   for (const type of ["press", "release", "click"] as const) ui.handleMouse(mouse(type, 3, 1));
   await delay(0);
   assert.equal(copied[0], "文件\n\nParagraph 49 · 文件");
@@ -64,6 +65,41 @@ test("fullscreen selection captures only the popup's plain text, even across wra
   assert.match(screen(), /Question/);
   ui.handleInput("\x1bOQ"); ui.handleInput("\x1b[F"); ui.handleInput("\x18"); await delay(0);
   assert.equal(copied[1]?.trim(), "You");
+});
+
+test("Cmd+C copies a popup selection or the last answer, and Ctrl+C only copies with a selection", async () => {
+  const { ui, screen, copied, thread, sent } = setup();
+  const cmdC = "\x1b[99;9u";
+  ui.handleInput(cmdC); await delay(0);
+  assert.deepEqual(copied, [paragraphs]);
+  for (const key of [cmdC, "\x03"]) {
+    ui.handleMouse(mouse("wheel", 3, 4, -1000));
+    screen();
+    ui.handleInput("\x1bOQ"); ui.handleInput("\x1b[F");
+    ui.handleInput(key); await delay(0);
+    assert.equal(copied.at(-1)?.trim(), "You");
+  }
+  assert.equal(copied.length, 3);
+  assert.equal(thread.draft, "Draft?"); assert.equal(sent.length, 0);
+  ui.handleInput("\x03"); ui.handleInput(cmdC);
+  assert.equal(copied.length, 3, "Ctrl+C without selection still closes the popup");
+});
+
+test("fullscreen drag honors copy-on-select even when the terminal consumes Cmd+C", async () => {
+  const { ui, tui, screen, copied } = setup();
+  Object.assign(tui, { getCopyOnSelect: () => true });
+  const lines = screen().split("\n");
+  const y = lines.findIndex(line => line.includes("Paragraph 48"));
+  const x = lines[y]!.indexOf("Paragraph");
+  for (const type of ["press", "release", "click"] as const) ui.handleMouse(mouse(type, x, y));
+  assert.equal(copied.length, 0, "a click alone must not change the clipboard");
+  ui.handleMouse(mouse("press", x, y));
+  ui.handleMouse(mouse("drag", x + 8, y));
+  assert.equal(copied.length, 0);
+  ui.handleMouse(mouse("release", x + 8, y)); await delay(0);
+  assert.deepEqual(copied, ["Paragraph"]);
+  ui.handleInput("\x1b[99;9u"); await delay(0);
+  assert.deepEqual(copied, ["Paragraph", "Paragraph"], "a forwarded Cmd+C must not overwrite the selection with the full answer");
 });
 
 test("hidden drafts cannot be submitted or pasted into a resize warning", async () => {
