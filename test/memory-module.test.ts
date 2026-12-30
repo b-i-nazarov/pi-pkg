@@ -46,20 +46,21 @@ function host(t: TestContext) {
       return () => listeners.delete(callback);
     },
   } as unknown as ExtensionAPI;
-  const ctx = { cwd: dir, sessionManager: { getSessionId: () => "session1", getBranch: () => branch } } as unknown as ExtensionContext;
+  const ctx = { cwd: dir, isProjectTrusted: () => true, sessionManager: { getSessionId: () => "session1", getBranch: () => branch } } as unknown as ExtensionContext;
   const emit = async (name: string, event: object = {}) => {
     const results = await Promise.all([...(handlers.get(name) ?? [])].map(cb => cb(event, ctx)));
     return results.find(r => r !== undefined) as { block?: boolean; message?: { display: boolean; content: string }; entries?: typeof branch; content?: { text: string }[] } | undefined;
   };
   const call = (name: string, input: object) => tools.get(name)!.execute("call", input, undefined, undefined, ctx);
   const pref = join(dir, "prefs.json");
-  const mod = createSwitches(pi, [agentMemory(pi)], pref)[0]!;
+  const memory = agentMemory(pi);
+  const mod = createSwitches(pi, [memory], pref)[0]!;
   const status = async () => {
     let message = "";
     await commands.get("recall-status")!("", { ...ctx, hasUI: true, ui: { notify: (text: string) => { message = text; } } } as ExtensionContext);
     return message;
   };
-  return { ctx, root, pi, mod, emit, call, branch, tools, active, pref, status };
+  return { ctx, root, pi, mod, emit, call, branch, tools, active, pref, status, reader: memory.reader };
 }
 
 test("opt-in, user gate, parallel recall, extension messages, text-only audit, restricted tools and teardown", async t => {
@@ -129,6 +130,41 @@ test("repository mode uses one clone for tools, searches shared refs, and never 
   mod.toggle();
   assert.equal(tools.get("recall")?.exposure, "hidden");
   assert.match(await status(), /agent-memory is off/);
+});
+
+test("BTW reads live focus and fetched references without changing the main gate, seen list or transcript", async t => {
+  const { reader, mod, ctx, call, emit, active, branch } = host(t);
+  const getReader = () => reader(ctx, new Set(), new AbortController().signal);
+  const repo = fixture(t).clone("observer");
+  delete process.env.AGENT_MEMORY_ROOT;
+  process.env.AGENT_MEMORY_REPO = repo;
+  assert.equal(getReader(), undefined);
+  mod.toggle(ctx);
+  const side = getReader()!;
+  assert.equal(await side.plan(), undefined);
+  await call("write", { path: join(repo, "projects/example/status.md"), content: "---\nkind: status\ntitle: Test\nstate: active\npriority: P2\n---\n" });
+  await call("plan_create", { project: "example", title: "Current task", summary: "Track", steps: ["Publish"] });
+  await emit("before_agent_start", { messageType: "user", prompt: "test" });
+  const before = structuredClone(branch);
+  assert.match((await side.plan())!, /\[ \] Publish/);
+  assert.match(await side.search("Current task"), /projects\/example/);
+  assert.match(await side.read("projects/example/status.md"), /title: Test/);
+  const ref = "origin/main:" + shared;
+  assert.ok((await side.search("Shared")).includes(ref));
+  assert.match(await side.read(ref), /Shared summary/);
+  await assert.rejects(getReader()!.read(ref));
+  await assert.rejects(call("memory_view", { view: "reference", reference: ref }));
+  assert.deepEqual(branch, before);
+  assert.ok((await emit("tool_call", { toolName: "read", input: {}, toolCallId: "x" }))?.block);
+  await call("plan_step", { step: 1, action: "done" });
+  assert.match((await side.plan())!, /\[x\] Publish/);
+  ctx.isProjectTrusted = () => false;
+  assert.equal(getReader(), undefined); await assert.rejects(side.plan());
+  ctx.isProjectTrusted = () => true;
+  active.delete("memory_view"); assert.equal(getReader(), undefined);
+  await assert.rejects(side.read("projects/example/status.md"));
+  mod.toggle(ctx);
+  await assert.rejects(side.plan());
 });
 
 test("snapshot appends once, preserves earlier boundary proposals, resumes and returns after compaction", async t => {

@@ -3,7 +3,7 @@
 One [Pi](https://pi.dev) extension, independently switchable modules. Open `/pkg` to see what each module does and change it without restarting Pi.
 
 ```text
-pi-pkg  1/3 enabled
+pi-pkg  1/4 enabled
 
 › [on]  openai-web-search
         Let GPT search the live web through OpenAI or Codex when needed.
@@ -11,6 +11,8 @@ pi-pkg  1/3 enabled
         Share Git memory, recall, warnings and plans across Pi sessions, with optional device sync.
   [off] partial-compaction
         Compact older OpenAI or Codex history, keeping recent turns and the latest tool results.
+  [off] btw
+        Ask a separate model about the current session, files and plan in a read-only side chat.
 
 ↑↓ move · Space toggle & save · Enter/Esc close
 ```
@@ -76,6 +78,33 @@ Optional settings: `~/.pi/agent/pi-pkg/partial-compaction.json` (relative to you
 - Pi's raw history stays intact. A custom session entry stores the compacted window (which can include retained messages alongside encrypted state) and references to protected calls. Replay requires the same model and matching history on the active branch. A failed compact request keeps the previous context. Disabling the module stops replay and exposes the original Pi context again.
 - In the session JSONL, successful `pi-pkg:partial-compaction` entries include `durationMs`, `timeoutMs`, the trigger, context token count and number of prefix items. `pi-pkg:partial-compaction-failure` records the same measurements, model, safe reason, last phase and HTTP status if available. Failure records contain no prompt or response text and never replace a checkpoint. Cancelling a turn or disabling the module is not a failure.
 - This does **not** replace Pi's `/compact`, automatic compaction or overflow recovery. Pi may compact first near the model's limit. For prompt-only checks, leave headroom for long runs between prompts.
+
+### `btw` · off by default
+
+Turn on **`/pkg` → `btw` → Space**. Open **`/btw`** while the main agent works. Choose a smaller model on first use, edit the prefilled question and press **Enter**. The right-hand popup streams the answer without interrupting or steering the main agent. Opening the popup alone makes no model request.
+
+| Command | Action |
+| --- | --- |
+| `/btw` | Open or resume the side conversation, including an unsent draft. |
+| `/btw-new` | Discard that conversation and its attachments and start fresh with the current session. |
+| `/btw-model` | Choose from Pi’s scoped models, or available models if unscoped. A provider change clears previous answers but keeps the unsent draft. |
+| `/btw-thinking` | Choose a thinking level supported by the BTW model. This does not change Pi’s main model or thinking level. |
+
+- **Scroll and copy:** Page Up/Down or the fullscreen mouse wheel scrolls the conversation. Drag to select in fullscreen, or use **F2**, arrows and **Space** to set a new selection anchor. **Ctrl+X** or **Copy** copies the selection, or the last answer if nothing is selected. Scrolling up pauses auto-follow.
+- **Paste:** Use Pi’s image-paste shortcut (normally **Ctrl+V**) for clipboard screenshots on systems with native clipboard support. Click an attachment or press **Ctrl+R** to remove the last one. Up to four images can accompany a question, subject to the model’s limits. Images require an image-capable model and are not resent with later questions. Text paste stays editable.
+- **Esc** leaves selection, cancels the BTW request or closes the popup. Closing keeps the conversation in memory. Branch navigation, session changes, reload and disabling BTW clear it. No side chat is appended to Pi’s transcript.
+
+Model and thinking choices are saved in `~/.pi/agent/pi-pkg/btw.json` (relative to your Pi agent directory). To customize the first question, add `defaultMessage` to this object, keeping any existing `model` and `thinking` fields. Set it to `""` to start blank. Example:
+
+```json
+{
+  "defaultMessage": "What is the main agent doing? Is it on track, and do I need to step in?"
+}
+```
+
+**Privacy and usage:** Enter sends the question and attachments, recent side dialogue, current focused plan if available, and up to roughly 50k tokens of recent visible activity (including tool arguments and result excerpts) to the **selected BTW provider**. Smaller windows use less. The snapshot refreshes for each question; it excludes hidden reasoning and main-session images. Requests and search continuations consume separate provider usage. Check the provider before sending: even with filtering, visible history, files and memory may contain sensitive data.
+
+In a trusted project with Pi’s built-in `read` active, BTW can search and read project text files. This uses an existing `rg` in Pi’s bin directory or on `PATH`, honors ignore files and skips hidden paths, symlinks, common credential filenames and files over 1 MiB. With `agent-memory`, `recall` and `memory_view` active, it can also look up local and already-fetched notes without marking them seen by the main agent. BTW has no shell, write, plan modification or arbitrary extension tools. Its own reads do not run Pi’s main tool hooks.
 
 ## Preferences
 
