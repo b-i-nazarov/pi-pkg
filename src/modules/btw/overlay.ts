@@ -3,11 +3,12 @@ import {
   Editor, Markdown, ScrollView, matchesKey, replaceControlCharacters, truncateToWidth, visibleWidth,
   type Component, type Focusable, type KeybindingsManager, type TUI, type TuiAltScreen, type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
+import { modelKey } from "../../models.ts";
 import { paste } from "./clipboard.ts";
 import type { Question, Thread } from "./context.ts";
 import type { Update } from "./run.ts";
 import { Selection } from "./selection.ts";
-import { modelKey, type Choice } from "./settings.ts";
+import type { Choice } from "./settings.ts";
 
 const clean = (text: string) => text.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, "�");
 type Ask = (request: Question, update: Update, signal: AbortSignal) => Promise<string>;
