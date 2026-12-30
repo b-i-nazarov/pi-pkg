@@ -1,7 +1,7 @@
 import { copyToClipboard, getMarkdownTheme, getSelectListTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import {
   Editor, Markdown, ScrollView, matchesKey, replaceControlCharacters, truncateToWidth, visibleWidth,
-  type Component, type Focusable, type KeybindingsManager, type TUI, type TuiMouseEvent,
+  type Component, type Focusable, type KeybindingsManager, type TUI, type TuiAltScreen, type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import { paste } from "./clipboard.ts";
 import type { Question, Thread } from "./context.ts";
@@ -16,7 +16,7 @@ const clipboard = { paste, copy: copyToClipboard };
 export class BtwOverlay implements Component, Focusable {
   focused = false;
   capturesViewportInput = true;
-  private tui: TUI;
+  private tui: TUI & Partial<Pick<TuiAltScreen, "getCopyOnSelect">>;
   private theme: Theme;
   private keys: KeybindingsManager;
   private choice: Choice;
@@ -126,11 +126,16 @@ export class BtwOverlay implements Component, Focusable {
     } catch (error) { this.notice = error instanceof Error ? error.message : "Paste failed"; }
     finally { this.pasting = false; this.redraw(); }
   }
-  private async copy() {
-    const text = this.selection?.text() ?? this.chat.turns.at(-1)?.answer;
+  private async copy(keepSelection = false) {
+    const selection = this.selection;
+    const text = selection?.text() ?? this.chat.turns.at(-1)?.answer;
     if (!text) return;
-    try { await this.clipboard.copy(clean(text)); this.notice = "Copied"; this.selection = undefined; }
-    catch { this.notice = "Clipboard copy failed"; }
+    try {
+      await this.clipboard.copy(clean(text));
+      if (this.closed || selection !== this.selection) return;
+      this.notice = keepSelection ? "Copied · Esc back" : "Copied";
+      if (!keepSelection) this.selection = undefined;
+    } catch { this.notice = "Clipboard copy failed"; }
     this.redraw();
   }
 
@@ -153,12 +158,16 @@ export class BtwOverlay implements Component, Focusable {
   handleInput(data: string) {
     if (this.closed) return;
     const keys = this.keys;
-    if (keys.matches(data, "tui.select.cancel")) {
-      if (this.selection) this.selection = undefined;
+    // Ctrl+C is both Pi's selection-copy and cancel binding. Copy takes
+    // precedence only while a selection is active.
+    if (this.width && (matchesKey(data, "super+c") || keys.matches(data, "app.message.copy") ||
+        (this.selection && keys.matches(data, "tui.input.copy")))) {
+      void this.copy();
+    } else if (keys.matches(data, "tui.select.cancel")) {
+      if (this.selection) { this.selection = undefined; this.notice = ""; }
       else if (this.running) this.running.abort();
       else return this.close();
     } else if (!this.width) return;
-    else if (keys.matches(data, "app.message.copy")) void this.copy();
     else if (matchesKey(data, "f2")) {
       this.selection = this.selection || !this.lines.length ? undefined : new Selection(this.lines, { row: this.scroll.scrollTop, col: 0 });
     } else if (keys.matches(data, "tui.select.pageUp")) this.scroll.scrollBy(-this.scroll.viewportHeight);
@@ -180,10 +189,16 @@ export class BtwOverlay implements Component, Focusable {
     if (event.type === "wheel") { this.scroll.scrollBy(event.wheelDelta ?? 0); return handled; }
     if (event.type === "press") this.dragging = false;
     if (this.dragging && this.selection && (event.type === "drag" || event.type === "release")) {
-      if (event.type === "release") this.dragging = false;
       if (y < 0) this.scroll.scrollBy(-1);
       if (y >= this.scroll.viewportHeight) this.scroll.scrollBy(1);
       this.selection.move(this.scroll.scrollTop + Math.max(0, Math.min(this.scroll.viewportHeight - 1, y)), Math.min(x, this.width - 1));
+      if (event.type === "release") {
+        this.dragging = false;
+        const { anchor, cursor } = this.selection;
+        // Some terminals consume Cmd+C. Mirror Pi's fullscreen drag behavior
+        // and keep the selection for terminals that do forward the shortcut.
+        if ((anchor.row !== cursor.row || anchor.col !== cursor.col) && this.tui.getCopyOnSelect?.()) void this.copy(true);
+      }
       return handled;
     }
     if (event.button !== "left") return handled;
@@ -219,10 +234,10 @@ export class BtwOverlay implements Component, Focusable {
     const row = (s: string) => border("│ ") + truncateToWidth(s, this.width, "…", true) + border(" │");
     const text = (s: string) => replaceControlCharacters(s);
     const title = truncateToWidth(` BTW · ${text(modelKey(this.choice.model))} · ${this.choice.thinking} `, width - 4);
-    const copy = this.keys.getKeys("app.message.copy")[0] ?? "Copy";
+    const copy = (process.platform === "darwin" ? "⌘C/" : "") + (this.keys.getKeys("app.message.copy")[0] ?? "Copy");
     const pasteKey = this.keys.getKeys("app.clipboard.pasteImage")[0];
     const hintPaste = (process.platform === "darwin" ? "⌘V text · " : "") + (pasteKey ? `${pasteKey} files · ` : "");
-    const hint = this.selection ? `Arrows extend · Space anchor · ${copy} copy · Esc back` :
+    const hint = this.selection ? `${copy} copy · Arrows extend · Space anchor · Esc back` :
       this.running ? "Esc cancel" : `Enter send · ${hintPaste}F2 select · Esc close`;
     this.editor.focused = this.focused && !this.running && !this.selection;
     const editor = this.running ? [] : this.editor.render(this.width);
