@@ -11,7 +11,7 @@ import { SessionManager, type ExtensionAPI, type ExtensionContext, type UsageRec
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { createSwitches } from "../src/modules.ts";
 import { autoName } from "../src/modules/auto-name/index.ts";
-import { reportName } from "../src/modules/auto-name/herdr.ts";
+import { herdrReporter } from "../src/modules/auto-name/herdr.ts";
 import { title } from "../src/modules/auto-name/title.ts";
 
 async function waitFor(check: () => boolean) {
@@ -170,25 +170,119 @@ test("unavailable or malformed settings never switch providers; provider errors 
   }
 });
 
-test("Herdr receives only ordered pane token updates and clears, never agent state or tab renames", async t => {
+async function herdr(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "pn-"));
   const path = process.platform === "win32" ? `pn-${process.pid}` : join(dir, "h.sock");
-  const env = { HERDR_ENV: "1", HERDR_SOCKET_PATH: path, HERDR_PANE_ID: "w1:p2" };
-  const packets: string[] = [];
+  const env = { HERDR_ENV: "1", HERDR_SOCKET_PATH: path, HERDR_PANE_ID: "w1:p2", HERDR_TAB_ID: "w1:t1" };
+  const pane = { workspace_id: "w2", tab_id: "w2:t5" };
+  let moveAfterList = false;
+  const tab = { tab_id: pane.tab_id, label: "2", number: 5, pane_count: 1 };
+  const tabs = [{ ...tab, tab_id: "w2:t3", label: "Other" }, tab];
+  const updates: { pane_id: string; source: string; seq: number; tokens: { session_name: string | null } }[] = [];
+  const renames: { tab_id: string; label: string }[] = [];
   const server = createServer(socket => {
     let text = "";
-    socket.on("data", chunk => { text += chunk; if (text.endsWith("\n")) { packets.push(text); socket.end("{}\n"); } });
+    socket.setEncoding("utf8").on("data", chunk => {
+      text += chunk;
+      if (!text.endsWith("\n")) return;
+      const { id, method, params } = JSON.parse(text);
+      let result;
+      switch (method) {
+        case "pane.report_metadata":
+          updates.push(params);
+          result = { type: "ok" };
+          break;
+        case "pane.get":
+          assert.deepEqual(params, { pane_id: env.HERDR_PANE_ID });
+          result = { type: "pane_info", pane };
+          break;
+        case "tab.list":
+          assert.deepEqual(params, { workspace_id: pane.workspace_id });
+          result = { type: "tab_list", tabs };
+          if (moveAfterList) pane.tab_id = "w2:other";
+          break;
+        case "tab.rename":
+          renames.push(params);
+          tab.label = params.label;
+          result = { type: "tab_info", tab };
+          break;
+        default: assert.fail("Unexpected Herdr method: " + method);
+      }
+      const line = JSON.stringify({ id, result }) + "\n";
+      socket.write(line.slice(0, 7));
+      setImmediate(() => socket.end(line.slice(7)));
+    });
   });
   t.after(() => { server.close(); rmSync(dir, { recursive: true, force: true }); });
   server.listen(process.platform === "win32" ? `\\\\.\\pipe\\${path}` : path); await once(server, "listening");
-  reportName("Ignored", { ...env, HERDR_ENV: "0" });
-  reportName("🐛 Fix clipboard", env); reportName(undefined, env);
-  await waitFor(() => packets.length >= 2);
-  const requests = packets.map(s => JSON.parse(s)).sort((a, b) => a.params.seq - b.params.seq);
-  assert.equal(requests.length, 2); assert.ok(requests[1].params.seq > requests[0].params.seq);
-  for (const [i, { method, params }] of requests.entries()) {
-    assert.equal(method, "pane.report_metadata");
+  return { env, report: herdrReporter(env), pane, tab, tabs, updates, renames,
+    moveDuringLookup() { moveAfterList = true; } };
+}
+
+test("Herdr follows the caller's moved pane and displayed position, not the launch tab or stable number", async t => {
+  const { env, report, tab, tabs, updates, renames } = await herdr(t);
+  await herdrReporter({ ...env, HERDR_ENV: "0" })("Ignored");
+  await report("🐛 Fix clipboard");
+  await Promise.all([report("Superseded"), report("New title")]);
+  assert.equal(tab.label, "New title");
+  tabs.shift();
+  await report(undefined);
+  assert.deepEqual(renames, ["🐛 Fix clipboard", "New title", "1"].map(label => ({ tab_id: "w2:t5", label })));
+  assert.equal(updates.length, 3);
+  for (const [i, params] of updates.entries()) {
+    assert.ok(params.seq > (updates[i - 1]?.seq ?? 0));
     assert.deepEqual(params, { source: "pi-pkg:auto-name", pane_id: "w1:p2", seq: params.seq,
-      tokens: { session_name: i ? null : "🐛 Fix clipboard" } });
+      tokens: { session_name: ["🐛 Fix clipboard", "New title", null][i] } });
   }
+});
+
+test("manual Herdr names, non-default numbers and split tabs still get sidebar updates without renames", async t => {
+  const { report, tab, renames, updates } = await herdr(t);
+  tab.label = "Deploy";
+  await report("First");
+  tab.label = "42";
+  await report("Second");
+  tab.label = "2"; tab.pane_count = 2;
+  await report("Split");
+  assert.deepEqual(renames, []);
+  assert.deepEqual(updates.map(u => u.tokens.session_name), ["First", "Second", "Split"]);
+  tab.pane_count = 1;
+  await report("Pi name");
+  tab.label = "My own label";
+  await report("Later");
+  await report(undefined);
+  assert.equal(tab.label, "My own label");
+  assert.deepEqual(renames, [{ tab_id: tab.tab_id, label: "Pi name" }]);
+});
+
+test("a move between pane and tab lookup cannot rename the single pane left behind", async t => {
+  const { moveDuringLookup, report, renames } = await herdr(t);
+  moveDuringLookup();
+  await report("Moved");
+  assert.deepEqual(renames, []);
+});
+
+test("rapid reports to an unresponsive server do not queue a timeout per title", { timeout: 3000 }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pn-"));
+  const path = process.platform === "win32" ? `stall-${process.pid}` : join(dir, "h.sock");
+  let connections = 0;
+  const server = createServer(socket => { connections++; socket.resume(); });
+  t.after(() => { server.close(); rmSync(dir, { recursive: true, force: true }); });
+  server.listen(process.platform === "win32" ? `\\\\.\\pipe\\${path}` : path);
+  await once(server, "listening");
+  const report = herdrReporter({ HERDR_ENV: "1", HERDR_SOCKET_PATH: path, HERDR_PANE_ID: "w1:p2" });
+  void report("First");
+  await waitFor(() => connections === 2);
+  for (let i = 0; i < 10; i++) void report("Queued " + i);
+  await report(undefined);
+  assert.equal(connections, 3); // First title's metadata and lookup, then one clear.
+});
+
+test("missing pane targets and unavailable sockets do not rename unrelated tabs or break Pi", async t => {
+  const { report, pane, renames, updates, env } = await herdr(t);
+  pane.tab_id = "w2:closed";
+  await report("Resume");
+  assert.deepEqual(renames, []);
+  assert.equal(updates[0]?.tokens.session_name, "Resume");
+  await herdrReporter({ ...env, HERDR_SOCKET_PATH: env.HERDR_SOCKET_PATH + "-absent" })("Offline");
 });

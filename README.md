@@ -118,17 +118,19 @@ Use **`/auto-name-model`** to choose a small model from Pi’s scoped or availab
 
 **Privacy and cost:** The selected provider receives up to 1,200 characters of the first interactive input, with best-effort secret filtering. No images, conversation history, tools or project instructions are included. This separate request uses the lowest supported thinking level and may incur a charge. Pi records the name and usage, not a chat turn. Names are visible outside the conversation, including in the terminal title.
 
-**Herdr:** When Pi runs inside Herdr, the module reports the session name as a display-only pane token, including on resume and manual rename. Add `["$session_name"]` to your existing `[ui.sidebar.agents]` rows, or use a Pi-specific layout in your Herdr client config:
+**Herdr:** In a single-pane tab, `auto-name` replaces the default number with the Pi session name. This also works on resume and follows `/name` without an extra model call. The module leaves split tabs and custom labels alone. On clear, disable or normal exit it restores the current position number only if the tab still has the label it set.
+
+The `$session_name` pane token remains available for the sidebar, even in split or custom-named tabs. If your layout shows both `tab` and `$session_name`, the name may appear twice. To show the Pi title just once, use this Pi-specific sidebar layout:
 
 ```toml
 [ui.sidebar.agents.rows_by_agent]
 pi = [
-  ["state_icon", "workspace", "agent", "tab"],
+  ["state_icon", "workspace", "agent"],
   ["$session_name"],
 ]
 ```
 
-The module doesn’t edit Herdr settings, rename tabs or change agent status. If Herdr isn’t running, Pi naming still works.
+The module doesn’t edit Herdr settings or change agent status. If Herdr isn’t running, Pi naming still works.
 
 ## Preferences
 
