@@ -1,3 +1,4 @@
+import { sep } from "node:path";
 import { validateToolCall, type Message, type Tool, type ToolCall } from "@earendil-works/pi-ai";
 import { estimateTokens, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -22,14 +23,14 @@ const query = Type.String({ minLength: 1, maxLength: 240 });
 const path = Type.String({ minLength: 1, maxLength: 512 });
 const fileTools: Tool[] = [
   { name: "search_files", description: "Search project paths and text for a literal substring. Optional relative path prefix narrows a large search.", parameters: Type.Object({ query, prefix: Type.Optional(path) }) },
-  { name: "read_file", description: "Read up to 200 lines of a project text file by relative path, starting at line (default 1).", parameters: Type.Object({ path, line: Type.Optional(Type.Integer({ minimum: 1, maximum: 1000000 })) }) },
+  { name: "read_file", description: "Read up to 200 lines of a project text file by relative path or an absolute project path pasted in the question, starting at line (default 1).", parameters: Type.Object({ path, line: Type.Optional(Type.Integer({ minimum: 1, maximum: 1000000 })) }) },
 ];
 const memoryTools: Tool[] = [
   { name: "search_memory", description: "Search enabled agent memory, including already fetched shared and device notes.", parameters: Type.Object({ query }) },
   { name: "read_memory", description: "Open an exact memory key or fetched reference from search_memory.", parameters: Type.Object({ path }) },
 ];
 
-function toolsFor({ ctx, pi, reader, chat }: Session, signal: AbortSignal) {
+function toolsFor({ ctx, pi, reader, chat }: Session, signal: AbortSignal, question: string) {
   const allowed = () => canReadProject(pi, ctx);
   const memory = allowed() ? reader(ctx, chat.references, signal) : undefined;
   const tools = [...(allowed() ? fileTools : []), ...(memory ? memoryTools : [])];
@@ -43,7 +44,12 @@ function toolsFor({ ctx, pi, reader, chat }: Session, signal: AbortSignal) {
       case "search_files": case "read_file": {
         const project = await (files ??= workspace(ctx.cwd, signal));
         if (!allowed()) break;
-        return call.name === "read_file" ? project.read(args.path, args.line) : project.search(args.query, args.prefix);
+        if (call.name === "search_files") return project.search(args.query, args.prefix);
+        // Keep absolute paths pasted from Finder subject to the same project file list.
+        const prefix = ctx.cwd + sep;
+        const key = args.path.startsWith(prefix) && question.includes(args.path)
+          ? args.path.slice(prefix.length).split(sep).join("/") : args.path;
+        return project.read(key, args.line);
       }
     }
     throw new Error("Unavailable tool");
@@ -54,7 +60,7 @@ function toolsFor({ ctx, pi, reader, chat }: Session, signal: AbortSignal) {
 export async function answer(session: Session, request: Question, update: Update, cancel: AbortSignal) {
   const { ctx, choice: { model, thinking }, activity, chat } = session;
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(120000)]);
-  const { tools, execute, memory } = toolsFor(session, signal);
+  const { tools, execute, memory } = toolsFor(session, signal, request.text);
   const plan = await memory?.plan().catch(() => "Unavailable");
   signal.throwIfAborted();
   const maxTokens = Math.min(model.maxTokens, 8192, Math.floor(model.contextWindow / 4));
