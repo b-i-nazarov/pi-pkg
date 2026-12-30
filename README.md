@@ -3,7 +3,7 @@
 One [Pi](https://pi.dev) extension, independently switchable modules. Open `/pkg` to see what each module does and change it without restarting Pi.
 
 ```text
-pi-pkg  1/4 enabled
+pi-pkg  1/5 enabled
 
 › [on]  openai-web-search
         Let GPT search the live web through OpenAI or Codex when needed.
@@ -13,6 +13,8 @@ pi-pkg  1/4 enabled
         Compact older OpenAI or Codex history, keeping recent turns and the latest tool results.
   [off] btw
         Ask a separate model about the current session, files and plan in a read-only side chat.
+  [off] auto-name
+        Name new sessions from the first prompt. Extra call to the current model or /auto-name-model.
 
 ↑↓ move · Space toggle & save · Enter/Esc close
 ```
@@ -107,6 +109,26 @@ Model and thinking choices are saved in `~/.pi/agent/pi-pkg/btw.json` (relative 
 **Privacy and usage:** Enter sends the question and attachments, recent side dialogue, current focused plan if available, and up to roughly 50k tokens of recent visible activity (including tool arguments and result excerpts) to the **selected BTW provider**. Smaller windows use less. The snapshot refreshes for each question; it excludes hidden reasoning and main-session images. Requests and search continuations consume separate provider usage. Check the provider before sending: even with filtering, visible history, files and memory may contain sensitive data.
 
 In a trusted project with Pi’s built-in `read` active, BTW can search and read project text files. This uses an existing `rg` in Pi’s bin directory or on `PATH`, honors ignore files and skips hidden paths, symlinks, common credential filenames and files over 1 MiB. With `agent-memory`, `recall` and `memory_view` active, it can also look up local and already-fetched notes without marking them seen by the main agent. BTW has no shell, write, plan modification or arbitrary extension tools. Its own reads do not run Pi’s main tool hooks.
+
+### `auto-name` · off by default
+
+Enable **`/pkg` → `auto-name` → Space**. The first prompt in a new interactive session starts one background request for a name such as **📋 Fix popup copy**. The name appears in Pi’s footer and session selector. `/name` always wins, even if the request is still running. Existing conversations aren’t renamed. Pi skips naming if a template or extension rewrites the first input, or if it contains CLI `@file` attachments.
+
+Use **`/auto-name-model`** to choose a small model from Pi’s scoped or available models, or return to the current session model (the default). The choice is independent of BTW and the main conversation and is saved in `~/.pi/agent/pi-pkg/auto-name.json`. An unavailable selection won’t silently switch providers.
+
+**Privacy and cost:** The selected provider receives up to 1,200 characters of the first interactive input, with best-effort secret filtering. No images, conversation history, tools or project instructions are included. This separate request uses the lowest supported thinking level and may incur a charge. Pi records the name and usage, not a chat turn. Names are visible outside the conversation, including in the terminal title.
+
+**Herdr:** When Pi runs inside Herdr, the module reports the session name as a display-only pane token, including on resume and manual rename. Add `["$session_name"]` to your existing `[ui.sidebar.agents]` rows, or use a Pi-specific layout in your Herdr client config:
+
+```toml
+[ui.sidebar.agents.rows_by_agent]
+pi = [
+  ["state_icon", "workspace", "agent", "tab"],
+  ["$session_name"],
+]
+```
+
+The module doesn’t edit Herdr settings, rename tabs or change agent status. If Herdr isn’t running, Pi naming still works.
 
 ## Preferences
 

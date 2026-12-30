@@ -1,12 +1,12 @@
 import { readFileSync } from "node:fs";
 import { getSupportedThinkingLevels, type Api, type Model, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { modelKey, selectableModels } from "../../models.ts";
 import { saveJson } from "../../preferences.ts";
 
 export const defaultMessage = "What is the main agent doing? Is it on track, and do I need to step in?";
 interface Settings { model?: string; thinking?: string; defaultMessage?: string }
 export interface Choice { model: Model<Api>; thinking: ModelThinkingLevel; prompt: string }
-export const modelKey = (model: Model<Api>) => `${model.provider}/${model.id}`;
 
 export function settings(path: string): Settings {
   let json;
@@ -27,7 +27,7 @@ export function settings(path: string): Settings {
 
 export async function choose(ctx: ExtensionContext, path: string, command: string, signal: AbortSignal): Promise<Choice | undefined> {
   const saved = settings(path);
-  const models = ctx.scopedModels.length ? ctx.scopedModels.map(s => s.model) : ctx.modelRegistry.getAvailable();
+  const models = selectableModels(ctx);
   if (!models.length) throw new Error("No models available. Configure a provider in Pi first.");
   let model = models.find(m => modelKey(m) === saved.model);
   const selecting = command === "btw-model" || !model;
