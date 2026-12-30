@@ -1,5 +1,6 @@
 import type { ImageContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { DraftImages } from "./clipboard.ts";
 
 export interface Activity { text: string; running: Map<string, string> }
 export interface Question { text: string; images: ImageContent[] }
@@ -7,7 +8,7 @@ export interface Exchange { question: string; imageCount: number; answer: string
 export interface Thread {
   provider: string;
   draft: string;
-  images: ImageContent[];
+  images: DraftImages;
   turns: Exchange[];
   references: Set<string>;
 }

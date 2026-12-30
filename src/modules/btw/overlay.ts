@@ -3,7 +3,7 @@ import {
   Editor, Markdown, ScrollView, matchesKey, replaceControlCharacters, truncateToWidth, visibleWidth,
   type Component, type Focusable, type KeybindingsManager, type TUI, type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
-import { paste, prepareImages } from "./clipboard.ts";
+import { paste } from "./clipboard.ts";
 import type { Question, Thread } from "./context.ts";
 import type { Update } from "./run.ts";
 import { Selection } from "./selection.ts";
@@ -37,7 +37,6 @@ export class BtwOverlay implements Component, Focusable {
   private lines: readonly string[] = [];
   private width = 0;
   private editorY = 0;
-  private imageY = -1;
   private readonly redraw = () => { if (!this.closed) this.tui.requestRender(); };
 
   constructor(tui: TUI, theme: Theme, keys: KeybindingsManager, choice: Choice, chat: Thread,
@@ -61,7 +60,11 @@ export class BtwOverlay implements Component, Focusable {
   }
 
   invalidate() { this.md.invalidate(); this.editor.invalidate(); }
-  dispose() { this.closed = true; this.running?.abort(); }
+  dispose() {
+    this.closed = true;
+    this.running?.abort();
+    this.chat.images.prune(this.chat.draft);
+  }
   close() {
     if (this.closed) return;
     this.dispose();
@@ -75,7 +78,7 @@ export class BtwOverlay implements Component, Focusable {
   }
   private async send() {
     const text = this.editor.getExpandedText().trim();
-    if (!text && !this.chat.images.length) return;
+    if (!text) return;
     this.notice = "";
     this.status = "Preparing…";
     const controller = this.running = new AbortController();
@@ -83,7 +86,7 @@ export class BtwOverlay implements Component, Focusable {
     this.scroll.scrollToEnd();
     this.refresh("");
     try {
-      const images = await prepareImages(this.chat.images, this.choice);
+      const images = await this.chat.images.prepare(text, this.choice, signal);
       signal.throwIfAborted();
       const answer = await this.ask({ text, images }, (partial, status) => {
         if (signal.aborted || this.running !== controller) return;
@@ -92,7 +95,7 @@ export class BtwOverlay implements Component, Focusable {
       }, signal);
       signal.throwIfAborted();
       this.chat.turns.push({ question: text, answer, imageCount: images.length });
-      this.chat.images = [];
+      this.chat.images.clear();
       this.editor.setText("");
       this.chat.draft = "";
     } catch (error) {
@@ -103,17 +106,23 @@ export class BtwOverlay implements Component, Focusable {
       if (!this.closed) this.refresh();
     }
   }
-  private async paste() {
+  private async paste(commandV: boolean) {
     this.pasting = true;
     this.notice = "Reading clipboard…";
     this.redraw();
     try {
-      const value = await this.clipboard.paste();
+      const value = await this.clipboard.paste(commandV);
       if (this.closed) return;
       this.notice = "";
-      if (typeof value === "string") this.editor.insertTextAtCursor(clean(value));
-      else if (this.chat.images.length >= 4) this.notice = "Up to four images per message.";
-      else this.chat.images.push(value);
+      if ("text" in value) {
+        this.editor.handleInput(`\x1b[200~${clean(value.text)}\x1b[201~`);
+        return;
+      }
+      const paths = this.chat.images.insert(value, this.chat.draft);
+      const { line, col } = this.editor.getCursor();
+      const current = this.editor.getLines()[line] ?? "";
+      const space = (ch?: string) => ch && !/\s/.test(ch) ? " " : "";
+      this.editor.insertTextAtCursor(space(current[col - 1]) + paths.join("\n") + space(current[col]));
     } catch (error) { this.notice = error instanceof Error ? error.message : "Paste failed"; }
     finally { this.pasting = false; this.redraw(); }
   }
@@ -156,10 +165,9 @@ export class BtwOverlay implements Component, Focusable {
     else if (keys.matches(data, "tui.select.pageDown")) this.scroll.scrollBy(this.scroll.viewportHeight);
     else if (this.selection) this.moveSelection(data);
     else if (!this.running && !this.pasting) {
-      if (keys.matches(data, "app.clipboard.pasteImage")) void this.paste();
-      else if (matchesKey(data, "ctrl+r") && this.chat.images.length) { this.chat.images.pop(); this.notice = ""; }
+      const commandV = matchesKey(data, "super+v");
+      if (commandV || keys.matches(data, "app.clipboard.pasteImage")) void this.paste(commandV);
       else if (keys.matches(data, "tui.input.submit")) void this.send();
-      else if (data.startsWith("\x1b[200~") && data.endsWith("\x1b[201~")) this.editor.insertTextAtCursor(clean(data.slice(6, -6)));
       else this.editor.handleInput(data);
     }
     this.redraw();
@@ -191,10 +199,7 @@ export class BtwOverlay implements Component, Focusable {
     if (event.y >= 3 && y < this.scroll.viewportHeight) this.selection = undefined;
     else if (event.y === 1 && x >= 0 && x < 6) void this.copy();
     else if (event.y === 1 && x >= 7 && x < 14) this.close();
-    else if (event.y === this.imageY && !this.running && !this.pasting && x >= 0 && x < this.chat.images.length * 6) {
-      this.chat.images.splice(Math.floor(x / 6), 1);
-      this.notice = "";
-    } else if (event.y >= this.editorY && !this.running) {
+    else if (event.y >= this.editorY && !this.running) {
       this.selection = undefined;
       this.editor.handleMouse({ ...event, x, y: event.y - this.editorY, width: this.width });
     }
@@ -215,15 +220,14 @@ export class BtwOverlay implements Component, Focusable {
     const text = (s: string) => replaceControlCharacters(s);
     const title = truncateToWidth(` BTW · ${text(modelKey(this.choice.model))} · ${this.choice.thinking} `, width - 4);
     const copy = this.keys.getKeys("app.message.copy")[0] ?? "Copy";
-    const pasteKey = this.keys.getKeys("app.clipboard.pasteImage")[0] ?? "Paste";
+    const pasteKey = this.keys.getKeys("app.clipboard.pasteImage")[0];
+    const hintPaste = (process.platform === "darwin" ? "⌘V text · " : "") + (pasteKey ? `${pasteKey} files · ` : "");
     const hint = this.selection ? `Arrows extend · Space anchor · ${copy} copy · Esc back` :
-      this.running ? "Esc cancel" : `Enter send · ${pasteKey} paste · F2 select · Esc close`;
+      this.running ? "Esc cancel" : `Enter send · ${hintPaste}F2 select · Esc close`;
     this.editor.focused = this.focused && !this.running && !this.selection;
     const editor = this.running ? [] : this.editor.render(this.width);
-    const attachments = this.running ? [] : this.chat.images.map((_, i) => `[${i + 1} ×] `);
     this.editorY = height - 2 - editor.length;
-    this.imageY = attachments.length ? this.editorY - 1 : -1;
-    const size = Math.max(1, this.editorY - 3 - Number(!!attachments.length));
+    const size = Math.max(1, this.editorY - 3);
     this.lines = this.selection?.lines ?? this.scroll.render(this.width);
     this.scroll.updateLayout(this.lines.length, size, this.redraw);
     const top = this.scroll.scrollTop;
@@ -232,7 +236,7 @@ export class BtwOverlay implements Component, Focusable {
     return [border("╭─") + theme.fg("accent", theme.bold(title)) + border("─".repeat(width - 3 - visibleWidth(title)) + "╮"),
       row(toolbar), border(`├${"─".repeat(width - 2)}┤`),
       ...Array.from({ length: size }, (_, i) => row(this.selection?.highlight(i + top) ?? this.lines[i + top] ?? "")),
-      ...(attachments.length ? [row(theme.fg("accent", attachments.join("")) + " Ctrl+R remove")] : []), ...editor.map(row),
+      ...editor.map(row),
       row(theme.fg(this.notice ? "warning" : "dim", text(this.notice || hint))), border(`╰${"─".repeat(width - 2)}╯`)];
   }
 }

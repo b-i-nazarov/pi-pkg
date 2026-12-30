@@ -142,6 +142,25 @@ test("tool continuations execute only validated local calls; attempts to write o
   stop(); await tab.done;
 });
 
+test("pasted absolute project paths work without opening unrelated or ignored files", async t => {
+  const h = host(t); const stop = h.enable();
+  const file = join(h.cwd, "find me.txt"), ignored = join(h.cwd, ".env"), other = join(directory(t), "other.txt");
+  for (const path of [file, ignored, other]) writeFileSync(path, "pasted-file-content");
+  let results = "";
+  h.provider.setResponses([
+    reply([file, ignored, other].map(path => call("read_file", { path })), { stopReason: "toolUse" }),
+    context => { results = JSON.stringify(context.messages.filter(m => m.role === "toolResult")); return reply("Checked files"); },
+  ]);
+  const tab = await h.open();
+  tab.ui.handleInput("\x1b[200~\n" + [file, ignored, other].join("\n") + "\x1b[201~");
+  assert.equal(h.provider.state.callCount, 0);
+  tab.ui.handleInput("\r");
+  await waitFor(() => tab.screen().includes("Checked files"));
+  assert.deepEqual(JSON.parse(results).map((r: { isError: boolean }) => r.isError), [false, true, true]);
+  assert.match(results, /pasted-file-content/);
+  stop(); await tab.done;
+});
+
 test("restricted sessions don't expose file or memory access", async t => {
   const h = host(t); const stop = h.enable();
   h.active.length = 0;

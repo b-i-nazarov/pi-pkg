@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { PkgModule } from "../../modules.ts";
 import type { MemoryReader } from "../agent-memory/reader.ts";
+import { DraftImages } from "./clipboard.ts";
 import type { Activity, Thread } from "./context.ts";
 import { BtwOverlay } from "./overlay.ts";
 import { answer } from "./run.ts";
@@ -28,6 +29,7 @@ export function btw(pi: ExtensionAPI, reader: MemoryReader, path = join(getAgent
     active?.abort();
     active = undefined;
     popup?.close();
+    thread?.images.clear();
     thread = undefined;
     clearActivity();
   }
@@ -49,7 +51,8 @@ export function btw(pi: ExtensionAPI, reader: MemoryReader, path = join(getAgent
       }
       if (command === "btw-model" || command === "btw-thinking") return;
       if (!thread || command === "btw-new") {
-        thread = { provider: choice.model.provider, draft: choice.prompt, images: [], turns: [], references: new Set() };
+        thread?.images.clear();
+        thread = { provider: choice.model.provider, draft: choice.prompt, images: new DraftImages(), turns: [], references: new Set() };
       }
       const chat = thread;
       await ctx.ui.custom<void>((tui, theme, keys, done) => {
